@@ -1,10 +1,6 @@
 /*
  * File: CarromAnalysisStore.kt
  * Path: app/src/main/java/com/example/carromaimassistant/CarromAnalysisStore.kt
- *
- * কাজ:
- * ScreenCaptureService থেকে CarromGuideView-তে
- * সর্বশেষ বিশ্লেষণের ফলাফল পাঠানো।
  */
 
 package com.example.carromaimassistant
@@ -12,17 +8,17 @@ package com.example.carromaimassistant
 object CarromAnalysisStore {
 
     @Volatile
-    private var latestResult: AnalysisResult? = null
+    private var latestResult: CarromBoardAnalyzer.AnalysisResult? = null
 
     @Volatile
     private var latestError: String? = null
 
-    fun updateResult(result: AnalysisResult) {
+    fun updateResult(result: CarromBoardAnalyzer.AnalysisResult) {
         latestResult = result
         latestError = null
     }
 
-    fun getLatestResult(): AnalysisResult? {
+    fun getLatestResult(): CarromBoardAnalyzer.AnalysisResult? {
         return latestResult
     }
 
