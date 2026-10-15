@@ -28,6 +28,7 @@ class FloatingBubbleService : Service() {
     private var bubble: ImageView? = null
     private var panel: View? = null
     private lateinit var bubbleParams: WindowManager.LayoutParams
+    private var guideView: CarromGuideView? = null
 
     private val prefs by lazy {
         getSharedPreferences("assistant_settings", Context.MODE_PRIVATE)
@@ -54,9 +55,7 @@ class FloatingBubbleService : Service() {
         if (bubble != null) return
 
         bubbleParams = WindowManager.LayoutParams(
-            dp(58),
-            dp(58),
-            overlayType(),
+            dp(58), dp(58), overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -66,25 +65,18 @@ class FloatingBubbleService : Service() {
         }
 
         bubble = ImageView(this).apply {
-            // একই PNG অ্যাপের আইকন ও বাবলে ব্যবহার করা হবে।
             setImageResource(R.drawable.app_logo)
             scaleType = ImageView.ScaleType.FIT_CENTER
             setPadding(dp(4), dp(4), dp(4), dp(4))
-
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.rgb(40, 35, 65))
                 setStroke(dp(2), Color.rgb(145, 90, 255))
             }
-
             clipToOutline = true
             elevation = dp(8).toFloat()
             contentDescription = "Open Carrom Aim Assistant"
-
             setOnTouchListener(createDragListener())
-            setOnClickListener {
-                togglePanel()
-            }
         }
 
         windowManager.addView(bubble, bubbleParams)
@@ -92,17 +84,13 @@ class FloatingBubbleService : Service() {
 
     private fun createDragListener(): View.OnTouchListener {
         return object : View.OnTouchListener {
-
             private var startX = 0
             private var startY = 0
             private var touchX = 0f
             private var touchY = 0f
             private var moved = false
 
-            override fun onTouch(
-                view: View,
-                event: MotionEvent
-            ): Boolean {
+            override fun onTouch(view: View, event: MotionEvent): Boolean {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         startX = bubbleParams.x
@@ -117,19 +105,14 @@ class FloatingBubbleService : Service() {
                         val dx = (event.rawX - touchX).toInt()
                         val dy = (event.rawY - touchY).toInt()
 
-                        if (abs(dx) > dp(4) || abs(dy) > dp(4)) {
-                            moved = true
-                        }
+                        if (abs(dx) > dp(4) || abs(dy) > dp(4)) moved = true
 
                         bubbleParams.x = startX + dx
                         bubbleParams.y = startY + dy
 
                         try {
                             bubble?.let {
-                                windowManager.updateViewLayout(
-                                    it,
-                                    bubbleParams
-                                )
+                                windowManager.updateViewLayout(it, bubbleParams)
                             }
                         } catch (_: Exception) {
                         }
@@ -137,7 +120,7 @@ class FloatingBubbleService : Service() {
                     }
 
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) view.performClick()
+                        if (!moved) togglePanel()
                         return true
                     }
 
@@ -149,11 +132,7 @@ class FloatingBubbleService : Service() {
     }
 
     private fun togglePanel() {
-        if (panel != null) {
-            closePanel()
-        } else {
-            showPanel()
-        }
+        if (panel != null) closePanel() else showPanel()
     }
 
     private fun closePanel() {
@@ -164,6 +143,7 @@ class FloatingBubbleService : Service() {
             }
         }
         panel = null
+        guideView = null
     }
 
     private fun showPanel() {
@@ -199,7 +179,6 @@ class FloatingBubbleService : Service() {
             isAllCaps = false
             setOnClickListener { closePanel() }
         })
-
         card.addView(header)
 
         card.addView(TextView(this).apply {
@@ -209,42 +188,59 @@ class FloatingBubbleService : Service() {
             setPadding(0, dp(8), 0, dp(6))
         })
 
-        addSetting(card, "Aim Guide", "aim", true)
-        addSetting(card, "Angle Guide", "angle", true)
-        addSetting(card, "Bank Shot Guide", "bank", true)
-        addSetting(card, "Auto Assist (পরীক্ষামূলক)", "auto", false)
-        val guideTitle = TextView(this).apply {
-    text = "ক্যারম বোর্ড — শট গাইড"
-    textSize = 16f
-    typeface = Typeface.DEFAULT_BOLD
-    setTextColor(Color.rgb(27, 35, 55))
-    setPadding(0, dp(12), 0, dp(8))
-}
-
-card.addView(guideTitle)
-
-val guideView = CarromGuideView(this)
-
-card.addView(
-    guideView,
-    LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT,
-        dp(330)
-    )
-)
+        val aimSwitch = addSetting(card, "Aim Guide", "aim", true)
+        val angleSwitch = addSetting(card, "Angle Guide", "angle", true)
+        val bankSwitch = addSetting(card, "Bank Shot Guide", "bank", true)
+        addSetting(card, "Auto Assist (বন্ধ)", "auto", false).apply {
+            isEnabled = false
+        }
 
         card.addView(TextView(this).apply {
-            text = """
-                নির্দেশনা:
-                • সুইচের পছন্দ সংরক্ষিত থাকবে।
-                • এই সুইচগুলো নিজেরা গুটি শনাক্ত করে না।
-                • বোর্ড বিশ্লেষণ ও শটের রেখা দেখানোর জন্য
-                  আলাদা গাইড মডিউল প্রয়োজন।
-                • স্বয়ংক্রিয় শট নেওয়া এই সংস্করণে চালু নেই।
-            """.trimIndent()
+            text = "ক্যারম বোর্ড — শট গাইড"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(27, 35, 55))
+            setPadding(0, dp(12), 0, dp(8))
+        })
+
+        val guide = CarromGuideView(this)
+        guideView = guide
+        guide.setGuideOptions(
+            aimSwitch.isChecked,
+            angleSwitch.isChecked,
+            bankSwitch.isChecked
+        )
+
+        card.addView(
+            guide,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(330)
+            )
+        )
+
+        val updateGuide = {
+            guide.setGuideOptions(
+                aimSwitch.isChecked,
+                angleSwitch.isChecked,
+                bankSwitch.isChecked
+            )
+        }
+        aimSwitch.setOnCheckedChangeListener { _, _ -> updateGuide() }
+        angleSwitch.setOnCheckedChangeListener { _, _ -> updateGuide() }
+        bankSwitch.setOnCheckedChangeListener { _, _ -> updateGuide() }
+
+        card.addView(TextView(this).apply {
+            text = "বোর্ডে ট্যাপ করে লক্ষ্য বাছুন। স্ট্রাইকার বসাতে নিচের বোতাম চাপুন। এটি নমুনা বোর্ড; লাইভ গেমের গুটি নিজে শনাক্ত করে না।"
             textSize = 12f
             setTextColor(Color.GRAY)
-            setPadding(0, dp(12), 0, dp(12))
+            setPadding(0, dp(10), 0, dp(10))
+        })
+
+        card.addView(Button(this).apply {
+            text = "স্ট্রাইকারের অবস্থান বাছুন"
+            isAllCaps = false
+            setOnClickListener { guide.beginStrikerPlacement() }
         })
 
         card.addView(Button(this).apply {
@@ -260,9 +256,7 @@ card.addView(
         }
 
         val panelParams = WindowManager.LayoutParams(
-            dp(310),
-            dp(480),
-            overlayType(),
+            dp(310), dp(500), overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -270,11 +264,11 @@ card.addView(
         }
 
         panel = scroll
-
         try {
             windowManager.addView(scroll, panelParams)
         } catch (e: Exception) {
             panel = null
+            guideView = null
             Toast.makeText(
                 this,
                 "প্যানেল খোলা যায়নি: ${e.message}",
@@ -288,14 +282,13 @@ card.addView(
         title: String,
         key: String,
         defaultValue: Boolean
-    ) {
+    ): Switch {
         val setting = Switch(this).apply {
             text = title
             textSize = 14f
             setTextColor(Color.rgb(35, 42, 58))
             isChecked = prefs.getBoolean(key, defaultValue)
             setPadding(0, dp(5), 0, dp(5))
-
             setOnCheckedChangeListener { _, enabled ->
                 prefs.edit().putBoolean(key, enabled).apply()
             }
@@ -308,15 +301,14 @@ card.addView(
                 dp(50)
             )
         )
+        return setting
     }
 
     override fun onStartCommand(
         intent: Intent?,
         flags: Int,
         startId: Int
-    ): Int {
-        return START_STICKY
-    }
+    ): Int = START_STICKY
 
     override fun onDestroy() {
         closePanel()
@@ -327,7 +319,6 @@ card.addView(
             } catch (_: Exception) {
             }
         }
-
         bubble = null
         super.onDestroy()
     }
