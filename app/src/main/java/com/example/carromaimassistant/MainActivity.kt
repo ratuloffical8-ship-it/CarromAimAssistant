@@ -1,115 +1,227 @@
+/*
+ * File: MainActivity.kt
+ * Path: app/src/main/java/com/example/carromaimassistant/MainActivity.kt
+ *
+ * কাজ:
+ * 1. Screen capture permission নেওয়া
+ * 2. ScreenCaptureService চালু ও বন্ধ করা
+ * 3. Overlay permission যাচাই করা
+ */
+
 package com.example.carromaimassistant
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.graphics.Color
-import android.view.View
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
+    companion object {
+        private const val REQUEST_SCREEN_CAPTURE = 2001
+        private const val REQUEST_OVERLAY_PERMISSION = 2002
     }
+
+    private lateinit var statusText: TextView
+    private lateinit var startButton: Button
+    private lateinit var stopButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(28), dp(22), dp(24))
-            setBackgroundColor(Color.rgb(246, 247, 252))
-        }
-
-        page.addView(TextView(this).apply {
-            text = "Carrom Aim Assistant"
-            textSize = 25f
-            setTextColor(Color.rgb(22, 32, 52))
-        })
-
-        page.addView(TextView(this).apply {
-            text = "Floating bubble ও aim assistant"
-            textSize = 15f
-            setTextColor(Color.DKGRAY)
-            setPadding(0, dp(8), 0, dp(20))
-        })
-
-        page.addView(makeButton("ওভারলে অনুমতি দিন") {
-            requestOverlayPermission()
-        }, layoutParams(12))
-
-        page.addView(makeButton("Floating Bubble চালু করুন") {
-            if (Settings.canDrawOverlays(this)) {
-                startService(
-                    Intent(this, FloatingBubbleService::class.java)
-                )
-            } else {
-                requestOverlayPermission()
-            }
-        }, layoutParams(12))
-
-        page.addView(makeButton("Floating Bubble বন্ধ করুন") {
-            stopService(
-                Intent(this, FloatingBubbleService::class.java)
-            )
-        }, layoutParams(12))
-
-        page.addView(TextView(this).apply {
-            text = """
-                ব্যবহার:
-                ১. প্রথমে Overlay permission দিন।
-                ২. Floating Bubble চালু করুন।
-                ৩. বাবল সরিয়ে যেকোনো জায়গায় রাখুন।
-                ৪. বাবলে ট্যাপ করে সেটিংস খুলুন।
-
-                নোট: এই সংস্করণে গেমের গুটি শনাক্ত
-                অথবা স্বয়ংক্রিয়ভাবে শট নেওয়ার ফিচার
-                এখনো বাস্তবায়িত হয়নি।
-            """.trimIndent()
-            textSize = 14f
-            setTextColor(Color.DKGRAY)
-            setPadding(0, dp(20), 0, 0)
-        })
-
-        setContentView(page)
+        createScreen()
+        updateStatus("প্রস্তুত")
     }
 
-    private fun requestOverlayPermission() {
-        if (!Settings.canDrawOverlays(this)) {
+    private fun createScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(32, 32, 32, 32)
+        }
+
+        val title = TextView(this).apply {
+            text = "Carrom Aim Assistant"
+            textSize = 24f
+            gravity = Gravity.CENTER
+        }
+
+        statusText = TextView(this).apply {
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setPadding(0, 24, 0, 24)
+        }
+
+        startButton = Button(this).apply {
+            text = "Start Capture"
+            setOnClickListener {
+                checkOverlayPermission()
+            }
+        }
+
+        stopButton = Button(this).apply {
+            text = "Stop Capture"
+            setOnClickListener {
+                stopScreenCapture()
+            }
+        }
+
+        root.addView(
+            title,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        root.addView(
+            statusText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        root.addView(
+            startButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        root.addView(
+            stopButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        setContentView(root)
+    }
+
+    private fun checkOverlayPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            !Settings.canDrawOverlays(this)
+        ) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
             )
-            startActivity(intent)
+
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                intent,
+                REQUEST_OVERLAY_PERMISSION
+            )
+            return
+        }
+
+        requestScreenCapturePermission()
+    }
+
+    private fun requestScreenCapturePermission() {
+        val manager = getSystemService(
+            Context.MEDIA_PROJECTION_SERVICE
+        ) as MediaProjectionManager
+
+        @Suppress("DEPRECATION")
+        startActivityForResult(
+            manager.createScreenCaptureIntent(),
+            REQUEST_SCREEN_CAPTURE
+        )
+    }
+
+    @Deprecated("Uses activity result callback for compatibility")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        when (requestCode) {
+            REQUEST_OVERLAY_PERMISSION -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                    Settings.canDrawOverlays(this)
+                ) {
+                    requestScreenCapturePermission()
+                } else {
+                    updateStatus("Overlay permission প্রয়োজন")
+                    showMessage("অনুগ্রহ করে Overlay permission চালু করো")
+                }
+            }
+
+            REQUEST_SCREEN_CAPTURE -> {
+                if (resultCode == RESULT_OK && data != null) {
+                    startScreenCaptureService(resultCode, data)
+                } else {
+                    updateStatus("Screen capture অনুমতি দেওয়া হয়নি")
+                    showMessage("স্ক্রিন ক্যাপচারের অনুমতি প্রয়োজন")
+                }
+            }
         }
     }
 
-    private fun makeButton(
-        label: String,
-        action: () -> Unit
-    ): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 15f
-            setOnClickListener { action() }
-        }
-    }
-
-    private fun layoutParams(
-        topMargin: Int
-    ): LinearLayout.LayoutParams {
-        return LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(54)
+    private fun startScreenCaptureService(
+        resultCode: Int,
+        resultData: Intent
+    ) {
+        val serviceIntent = Intent(
+            this,
+            ScreenCaptureService::class.java
         ).apply {
-            this.topMargin = dp(topMargin)
+            putExtra(
+                ScreenCaptureService.EXTRA_RESULT_CODE,
+                resultCode
+            )
+            putExtra(
+                ScreenCaptureService.EXTRA_RESULT_DATA,
+                resultData
+            )
         }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+
+            updateStatus("Screen capture চালু করার অনুরোধ পাঠানো হয়েছে")
+            showMessage("Screen capture শুরু করার অনুরোধ পাঠানো হয়েছে")
+        } catch (e: Exception) {
+            updateStatus("Service চালু করা যায়নি")
+            showMessage("Service error: ${e.message ?: "Unknown error"}")
+        }
+    }
+
+    private fun stopScreenCapture() {
+        stopService(
+            Intent(this, ScreenCaptureService::class.java)
+        )
+
+        updateStatus("Screen capture বন্ধ করার অনুরোধ পাঠানো হয়েছে")
+        showMessage("Screen capture বন্ধ করার অনুরোধ পাঠানো হয়েছে")
+    }
+
+    private fun updateStatus(message: String) {
+        if (::statusText.isInitialized) {
+            statusText.text = "Status: $message"
+        }
+    }
+
+    private fun showMessage(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 }
