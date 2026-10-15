@@ -189,8 +189,10 @@ class ScreenCaptureService : Service() {
                         try {
                             // বিশ্লেষণ চালু করার ভিত্তি।
                             // Analyzer-এর ফলাফল UI-তে দেখানোর সংযোগ আলাদা করে করতে হবে।
+                        
                             val analyzer = CarromBoardAnalyzer()
-                            analyzer.analyze(bitmap)
+val result = analyzer.analyze(bitmap)
+CarromAnalysisStore.updateResult(result)
                         } catch (e: Exception) {
                             Log.e(TAG, "Frame analysis failed.", e)
                         } finally {
