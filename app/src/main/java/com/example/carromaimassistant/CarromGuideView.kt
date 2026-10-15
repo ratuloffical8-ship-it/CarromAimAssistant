@@ -5,419 +5,422 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
+import android.graphics.PointF
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.atan2
 import kotlin.math.hypot
-import kotlin.math.max
 import kotlin.math.min
 
-/**
- * File: CarromGuideView.kt
- * Path: app/src/main/java/com/example/carromaimassistant/CarromGuideView.kt
- *
- * Custom carrom-board diagram with:
- * 1. Aim Guide
- * 2. Angle Guide
- * 3. Bank Shot Guide
- *
- * The striker and target positions are manually adjustable.
- * This view does not automatically detect a real game screen.
- */
 class CarromGuideView(context: Context) : View(context) {
 
-    private val prefs = context.getSharedPreferences(
-        "assistant_settings",
-        Context.MODE_PRIVATE
-    )
+    private val boardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    private val boardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(239, 214, 169)
-        style = Paint.Style.FILL
-    }
+    private var board = BoardGeometry(0f, 0f, 0f, 0f)
 
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(112, 69, 38)
-        style = Paint.Style.STROKE
-        strokeWidth = dp(4f)
-    }
+    private var striker = PointF(0.30f, 0.72f)
+    private var target = PointF(0.66f, 0.34f)
+    private var aimEnabled = true
+    private var angleEnabled = true
+    private var bankEnabled = true
+    private var placingStriker = false
 
-    private val pocketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(35, 25, 24)
-        style = Paint.Style.FILL
-    }
+    private val coins = mutableListOf<Coin>()
 
-    private val strikerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(35, 115, 245)
-        style = Paint.Style.FILL
-    }
-
-    private val targetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(220, 45, 65)
-        style = Paint.Style.FILL
-    }
-
-    private val aimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(25, 125, 245)
-        strokeWidth = dp(2f)
-        style = Paint.Style.STROKE
-    }
-
-    private val anglePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(30, 160, 90)
-        strokeWidth = dp(2f)
-        style = Paint.Style.STROKE
-    }
-
-    private val bankPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(155, 65, 220)
-        strokeWidth = dp(2f)
-        style = Paint.Style.STROKE
-    }
-
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(35, 35, 45)
-        textSize = dp(13f)
-        style = Paint.Style.FILL
-    }
-
-    private val striker = Point(0.32f, 0.72f)
-    private val target = Point(0.69f, 0.34f)
-
-    private enum class DragItem {
-        NONE, STRIKER, TARGET
-    }
-
-    private var dragging = DragItem.NONE
-
-    private data class Point(
-        var x: Float,
-        var y: Float
-    )
-
-    private fun dp(value: Float): Float =
-        value * resources.displayMetrics.density
-
-    private fun guideEnabled(key: String, default: Boolean): Boolean {
-        return prefs.getBoolean(key, default)
-    }
-
-    private fun boardRect(): RectF {
-        val padding = dp(26f)
-        val top = dp(42f)
-
-        val availableWidth = max(1f, width - padding * 2)
-        val availableHeight = max(1f, height - top - dp(24f))
-
-        // Keep the board approximately square.
-        val side = min(availableWidth, availableHeight)
-
-        val left = (width - side) / 2f
-        return RectF(left, top, left + side, top + side)
-    }
-
-    private fun screenPoint(point: Point, board: RectF): Point {
-        return Point(
-            board.left + point.x * board.width(),
-            board.top + point.y * board.height()
+    init {
+        isClickable = true
+        coins.addAll(
+            listOf(
+                Coin(0.50f, 0.50f, Color.RED, "Q"),
+                Coin(0.46f, 0.50f, Color.BLACK),
+                Coin(0.54f, 0.50f, Color.WHITE),
+                Coin(0.50f, 0.46f, Color.BLACK),
+                Coin(0.50f, 0.54f, Color.WHITE),
+                Coin(0.44f, 0.45f, Color.BLACK),
+                Coin(0.56f, 0.55f, Color.WHITE)
+            )
         )
+    }
+
+    data class Coin(
+        val x: Float,
+        val y: Float,
+        val color: Int,
+        val label: String = ""
+    )
+
+    fun setGuideOptions(
+        aim: Boolean,
+        angle: Boolean,
+        bank: Boolean
+    ) {
+        aimEnabled = aim
+        angleEnabled = angle
+        bankEnabled = bank
+        invalidate()
+    }
+
+    fun setStrikerPosition(x: Float, y: Float) {
+        striker = PointF(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+        invalidate()
+    }
+
+    fun setTargetPosition(x: Float, y: Float) {
+        target = PointF(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+        invalidate()
+    }
+
+    fun setCoins(newCoins: List<Coin>) {
+        coins.clear()
+        coins.addAll(newCoins)
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        val board = boardRect()
+        val side = min(
+            width - dp(28f),
+            height - dp(64f)
+        ).coerceAtLeast(dp(100f))
 
-        canvas.drawColor(Color.rgb(250, 248, 255))
+        val left = (width - side) / 2f
+        val top = dp(38f) + ((height - dp(38f) - side) / 2f)
+            .coerceAtLeast(0f)
 
-        textPaint.textSize = dp(15f)
-        canvas.drawText(
-            "CARROM SHOT GUIDE",
-            board.left,
-            dp(25f),
-            textPaint
-        )
+        board = BoardGeometry(left, top, left + side, top + side)
 
-        // Board and border.
+        drawBoard(canvas)
+        drawBaseline(canvas)
+        drawCoins(canvas)
+        drawStriker(canvas)
+        drawAimGuides(canvas)
+        drawAngle(canvas)
+        drawInstructions(canvas)
+    }
+
+    private fun drawBoard(canvas: Canvas) {
+        val b = board
+        val w = b.width
+
+        boardPaint.style = Paint.Style.FILL
+        boardPaint.color = Color.rgb(239, 211, 159)
+        canvas.drawRect(b.left, b.top, b.right, b.bottom, boardPaint)
+
+        boardPaint.style = Paint.Style.STROKE
+        boardPaint.strokeWidth = w * 0.018f
+        boardPaint.color = Color.rgb(105, 65, 40)
+        canvas.drawRect(b.left, b.top, b.right, b.bottom, boardPaint)
+
+        boardPaint.strokeWidth = w * 0.006f
+        boardPaint.color = Color.rgb(255, 244, 220)
+        val inset = w * 0.09f
         canvas.drawRoundRect(
-            board, dp(8f), dp(8f), boardPaint
-        )
-        canvas.drawRoundRect(
-            board, dp(8f), dp(8f), borderPaint
-        )
-
-        // Inner playing area.
-        val inset = board.width() * 0.09f
-        val inner = RectF(
-            board.left + inset,
-            board.top + inset,
-            board.right - inset,
-            board.bottom - inset
+            b.left + inset,
+            b.top + inset,
+            b.right - inset,
+            b.bottom - inset,
+            w * 0.025f,
+            w * 0.025f,
+            boardPaint
         )
 
-        canvas.drawRoundRect(
-            inner,
-            dp(4f),
-            dp(4f),
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.rgb(250, 234, 202)
-                style = Paint.Style.STROKE
-                strokeWidth = dp(1.5f)
+        val pocketRadius = w * 0.052f
+        boardPaint.style = Paint.Style.FILL
+        boardPaint.color = Color.rgb(35, 25, 24)
+
+        val offset = w * 0.045f
+        val pockets = listOf(
+            PointF(b.left + offset, b.top + offset),
+            PointF(b.right - offset, b.top + offset),
+            PointF(b.left + offset, b.bottom - offset),
+            PointF(b.right - offset, b.bottom - offset)
+        )
+
+        pockets.forEach {
+            canvas.drawCircle(it.x, it.y, pocketRadius, boardPaint)
+        }
+
+        boardPaint.style = Paint.Style.STROKE
+        boardPaint.strokeWidth = w * 0.009f
+        boardPaint.color = Color.rgb(153, 76, 42)
+
+        val baselineInset = w * 0.17f
+        val baselineY1 = b.top + w * 0.20f
+        val baselineY2 = b.bottom - w * 0.20f
+
+        canvas.drawLine(
+            b.left + baselineInset, baselineY1,
+            b.right - baselineInset, baselineY1, boardPaint
+        )
+        canvas.drawLine(
+            b.left + baselineInset, baselineY2,
+            b.right - baselineInset, baselineY2, boardPaint
+        )
+
+        val circleRadius = w * 0.075f
+        listOf(baselineY1, baselineY2).forEach { y ->
+            canvas.drawCircle(b.centerX, y, circleRadius, boardPaint)
+            canvas.drawCircle(
+                b.left + baselineInset, y, w * 0.025f, boardPaint
+            )
+            canvas.drawCircle(
+                b.right - baselineInset, y, w * 0.025f, boardPaint
+            )
+        }
+
+        boardPaint.style = Paint.Style.STROKE
+        boardPaint.strokeWidth = w * 0.004f
+        boardPaint.color = Color.rgb(174, 122, 76)
+        canvas.drawCircle(b.centerX, b.centerY, w * 0.13f, boardPaint)
+    }
+
+    private fun drawBaseline(canvas: Canvas) {
+        val b = board
+        val y = boardPoint(striker).y
+
+        boardPaint.style = Paint.Style.STROKE
+        boardPaint.strokeWidth = b.width * 0.003f
+        boardPaint.color = Color.rgb(70, 120, 190)
+
+        canvas.drawLine(
+            b.left + b.width * 0.17f,
+            y,
+            b.right - b.width * 0.17f,
+            y,
+            boardPaint
+        )
+    }
+
+    private fun drawCoins(canvas: Canvas) {
+        val radius = board.width * 0.022f
+
+        coins.forEach { coin ->
+            val p = boardPoint(PointF(coin.x, coin.y))
+
+            boardPaint.style = Paint.Style.FILL
+            boardPaint.color = coin.color
+            canvas.drawCircle(p.x, p.y, radius, boardPaint)
+
+            boardPaint.style = Paint.Style.STROKE
+            boardPaint.strokeWidth = radius * 0.13f
+            boardPaint.color = Color.rgb(255, 245, 220)
+            canvas.drawCircle(p.x, p.y, radius, boardPaint)
+
+            if (coin.label.isNotEmpty()) {
+                textPaint.color = Color.WHITE
+                textPaint.textSize = radius
+                textPaint.textAlign = Paint.Align.CENTER
+                canvas.drawText(
+                    coin.label, p.x, p.y + radius * 0.35f, textPaint
+                )
             }
-        )
-
-        // Four pockets.
-        val pocketRadius = board.width() * 0.045f
-        canvas.drawCircle(
-            board.left + pocketRadius,
-            board.top + pocketRadius,
-            pocketRadius,
-            pocketPaint
-        )
-        canvas.drawCircle(
-            board.right - pocketRadius,
-            board.top + pocketRadius,
-            pocketRadius,
-            pocketPaint
-        )
-        canvas.drawCircle(
-            board.left + pocketRadius,
-            board.bottom - pocketRadius,
-            pocketRadius,
-            pocketPaint
-        )
-        canvas.drawCircle(
-            board.right - pocketRadius,
-            board.bottom - pocketRadius,
-            pocketRadius,
-            pocketPaint
-        )
-
-        val s = screenPoint(striker, board)
-        val t = screenPoint(target, board)
-        val pieceRadius = board.width() * 0.035f
-
-        // Aim Guide: striker to target.
-        if (guideEnabled("aim", true)) {
-            canvas.drawLine(s.x, s.y, t.x, t.y, aimPaint)
-            drawArrow(canvas, s.x, s.y, t.x, t.y, aimPaint)
         }
+    }
 
-        // Angle Guide: direction and approximate angle.
-        if (guideEnabled("angle", true)) {
-            val angle = Math.toDegrees(
-                atan2(
-                    (t.y - s.y).toDouble(),
-                    (t.x - s.x).toDouble()
-                )
-            )
+    private fun drawStriker(canvas: Canvas) {
+        val p = boardPoint(striker)
+        val radius = board.width * 0.033f
 
-            val angleLabel = String.format(
-                java.util.Locale.US,
-                "Angle: %.1f°",
-                angle
-            )
+        boardPaint.style = Paint.Style.FILL
+        boardPaint.color = Color.rgb(36, 126, 240)
+        canvas.drawCircle(p.x, p.y, radius, boardPaint)
 
-            textPaint.textSize = dp(12f)
-            canvas.drawText(
-                angleLabel,
-                board.left + dp(8f),
-                board.bottom + dp(18f),
-                textPaint
-            )
+        boardPaint.style = Paint.Style.STROKE
+        boardPaint.strokeWidth = dp(2f)
+        boardPaint.color = Color.WHITE
+        canvas.drawCircle(p.x, p.y, radius, boardPaint)
 
-            // Approximate target travel direction.
-            val dx = t.x - s.x
-            val dy = t.y - s.y
-            val length = hypot(dx, dy)
-
-            if (length > 0f) {
-                val endX = t.x + (dx / length) * pieceRadius * 2.5f
-                val endY = t.y + (dy / length) * pieceRadius * 2.5f
-
-                canvas.drawLine(
-                    t.x, t.y, endX, endY, anglePaint
-                )
-                drawArrow(
-                    canvas, t.x, t.y, endX, endY, anglePaint
-                )
-            }
-        }
-
-        // Bank Shot Guide: approximate reflection off the right rail.
-        if (guideEnabled("bank", true)) {
-            drawBankGuide(canvas, board, s, t)
-        }
-
-        // Draw pieces after guide lines.
-        canvas.drawCircle(s.x, s.y, pieceRadius, strikerPaint)
-        canvas.drawCircle(t.x, t.y, pieceRadius, targetPaint)
-
-        val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = dp(2f)
-        }
-
-        canvas.drawCircle(s.x, s.y, pieceRadius, outline)
-        canvas.drawCircle(t.x, t.y, pieceRadius, outline)
-
-        textPaint.textSize = dp(10f)
+        textPaint.color = Color.rgb(35, 42, 58)
+        textPaint.textSize = board.width * 0.035f
+        textPaint.textAlign = Paint.Align.CENTER
         canvas.drawText(
             "STRIKER",
-            s.x - dp(21f),
-            s.y + pieceRadius + dp(13f),
+            p.x,
+            p.y + radius + board.width * 0.04f,
             textPaint
         )
+
+        val t = boardPoint(target)
+        boardPaint.style = Paint.Style.FILL
+        boardPaint.color = Color.rgb(225, 55, 72)
+        canvas.drawCircle(t.x, t.y, board.width * 0.027f, boardPaint)
+
+        boardPaint.style = Paint.Style.STROKE
+        boardPaint.strokeWidth = dp(2f)
+        boardPaint.color = Color.WHITE
+        canvas.drawCircle(t.x, t.y, board.width * 0.027f, boardPaint)
+
+        textPaint.color = Color.rgb(35, 42, 58)
+        textPaint.textSize = board.width * 0.034f
         canvas.drawText(
             "TARGET",
-            t.x - dp(19f),
-            t.y + pieceRadius + dp(13f),
+            t.x,
+            t.y + board.width * 0.06f,
             textPaint
         )
     }
 
-    private fun drawBankGuide(
-        canvas: Canvas,
-        board: RectF,
-        s: Point,
-        t: Point
-    ) {
-        // Reflect target across the right rail.
-        val reflectedX = 2f * board.right - t.x
-        val reflectedY = t.y
+    private fun drawAimGuides(canvas: Canvas) {
+        val s = boardPoint(striker)
+        val t = boardPoint(target)
 
-        val dx = reflectedX - s.x
-        val dy = reflectedY - s.y
+        if (aimEnabled) {
+            linePaint.color = Color.rgb(35, 125, 240)
+            linePaint.strokeWidth = board.width * 0.008f
+            linePaint.style = Paint.Style.STROKE
+            linePaint.strokeCap = Paint.Cap.ROUND
 
-        if (dx <= 0f) return
+            canvas.drawLine(s.x, s.y, t.x, t.y, linePaint)
 
-        val fraction = (board.right - s.x) / dx
-        val bounceX = board.right
-        val bounceY = s.y + fraction * dy
-
-        // Only draw a valid bounce point on the board.
-        if (bounceY < board.top || bounceY > board.bottom) {
-            return
+            drawArrow(canvas, s, t, linePaint.color)
         }
 
-        val dashedPaint = Paint(bankPaint).apply {
-            pathEffect = android.graphics.DashPathEffect(
-                floatArrayOf(dp(7f), dp(5f)),
-                0f
+        if (bankEnabled) {
+            val bounce = CarromBoardAnalyzer.calculateBankBounce(
+                s, t, board.left, board.top, board.right, board.bottom
             )
-        }
 
-        // Striker -> rail bounce -> target.
-        canvas.drawLine(
-            s.x, s.y,
-            bounceX, bounceY,
-            bankPaint
-        )
+            if (bounce != null) {
+                linePaint.color = Color.rgb(155, 65, 210)
+                linePaint.strokeWidth = board.width * 0.008f
+                linePaint.pathEffect =
+                    android.graphics.DashPathEffect(floatArrayOf(12f, 8f), 0f)
 
-        canvas.drawLine(
-            bounceX, bounceY,
-            t.x, t.y,
-            dashedPaint
-        )
+                canvas.drawLine(s.x, s.y, bounce.x, bounce.y, linePaint)
+                canvas.drawLine(bounce.x, bounce.y, t.x, t.y, linePaint)
 
-        canvas.drawCircle(
-            bounceX,
-            bounceY,
-            dp(4f),
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.rgb(155, 65, 220)
-                style = Paint.Style.FILL
+                linePaint.pathEffect = null
+                boardPaint.style = Paint.Style.FILL
+                boardPaint.color = linePaint.color
+                canvas.drawCircle(
+                    bounce.x, bounce.y, board.width * 0.018f, boardPaint
+                )
             }
-        )
+        }
     }
 
     private fun drawArrow(
         canvas: Canvas,
-        startX: Float,
-        startY: Float,
-        endX: Float,
-        endY: Float,
-        paint: Paint
+        start: PointF,
+        end: PointF,
+        color: Int
     ) {
-        val angle = atan2(endY - startY, endX - startX)
-        val headLength = dp(10f)
-        val spread = Math.toRadians(28.0).toFloat()
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val length = hypot(dx, dy).coerceAtLeast(1f)
+        val ux = dx / length
+        val uy = dy / length
+        val size = board.width * 0.04f
 
-        val path = Path().apply {
-            moveTo(endX, endY)
-            lineTo(
-                endX - headLength * kotlin.math.cos(angle - spread),
-                endY - headLength * kotlin.math.sin(angle - spread)
-            )
-            moveTo(endX, endY)
-            lineTo(
-                endX - headLength * kotlin.math.cos(angle + spread),
-                endY - headLength * kotlin.math.sin(angle + spread)
-            )
-        }
+        val tip = PointF(
+            end.x + ux * size,
+            end.y + uy * size
+        )
 
-        canvas.drawPath(path, paint)
+        linePaint.color = Color.rgb(30, 150, 95)
+        linePaint.strokeWidth = board.width * 0.009f
+        canvas.drawLine(end.x, end.y, tip.x, tip.y, linePaint)
+
+        val path = Path()
+        path.moveTo(tip.x, tip.y)
+        path.lineTo(
+            tip.x - ux * size * 0.7f - uy * size * 0.5f,
+            tip.y - uy * size * 0.7f + ux * size * 0.5f
+        )
+        path.moveTo(tip.x, tip.y)
+        path.lineTo(
+            tip.x - ux * size * 0.7f + uy * size * 0.5f,
+            tip.y - uy * size * 0.7f - ux * size * 0.5f
+        )
+        canvas.drawPath(path, linePaint)
+    }
+
+    private fun drawAngle(canvas: Canvas) {
+        if (!angleEnabled) return
+
+        val s = boardPoint(striker)
+        val t = boardPoint(target)
+        val angle = Math.toDegrees(
+            atan2(
+                (t.y - s.y).toDouble(),
+                (t.x - s.x).toDouble()
+            )
+        )
+
+        textPaint.color = Color.rgb(35, 42, 58)
+        textPaint.textSize = board.width * 0.045f
+        textPaint.textAlign = Paint.Align.LEFT
+
+        canvas.drawText(
+            "Angle: ${"%.1f".format(java.util.Locale.US, angle)}°",
+            board.left,
+            board.bottom + board.width * 0.075f,
+            textPaint
+        )
+    }
+
+    private fun drawInstructions(canvas: Canvas) {
+        textPaint.color = Color.DKGRAY
+        textPaint.textSize = dp(12f)
+        textPaint.textAlign = Paint.Align.LEFT
+
+        canvas.drawText(
+            if (placingStriker) "ট্যাপ করে স্ট্রাইকার বসান"
+            else "ট্যাপ করে লক্ষ্য অবস্থান পরিবর্তন করুন",
+            dp(10f),
+            dp(22f),
+            textPaint
+        )
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val board = boardRect()
+        if (event.action != MotionEvent.ACTION_UP) return true
 
-        when (event.action) {
-            MotionEvent.ACTION_DOWN -> {
-                val s = screenPoint(striker, board)
-                val t = screenPoint(target, board)
-
-                val ds = hypot(event.x - s.x, event.y - s.y)
-                val dt = hypot(event.x - t.x, event.y - t.y)
-
-                dragging = when {
-                    ds < dt && ds < dp(45f) ->
-                        DragItem.STRIKER
-
-                    dt < dp(45f) ->
-                        DragItem.TARGET
-
-                    else -> DragItem.NONE
-                }
-
-                return dragging != DragItem.NONE
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                val point = when (dragging) {
-                    DragItem.STRIKER -> striker
-                    DragItem.TARGET -> target
-                    DragItem.NONE -> return false
-                }
-
-                point.x = (
-                    (event.x - board.left) / board.width()
-                ).coerceIn(0.12f, 0.88f)
-
-                point.y = (
-                    (event.y - board.top) / board.height()
-                ).coerceIn(0.12f, 0.88f)
-
-                invalidate()
-                return true
-            }
-
-            MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_CANCEL -> {
-                val handled = dragging != DragItem.NONE
-                dragging = DragItem.NONE
-                performClick()
-                return handled
-            }
+        val b = board
+        if (event.x !in b.left..b.right || event.y !in b.top..b.bottom) {
+            return true
         }
 
+        val x = ((event.x - b.left) / b.width).coerceIn(0f, 1f)
+        val y = ((event.y - b.top) / b.height).coerceIn(0f, 1f)
+
+        if (placingStriker) {
+            striker = PointF(x, y)
+        } else {
+            target = PointF(x, y)
+        }
+
+        placingStriker = !placingStriker
+        invalidate()
         return true
     }
 
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
+    fun beginStrikerPlacement() {
+        placingStriker = true
+        invalidate()
+    }
+
+    private fun boardPoint(point: PointF): PointF =
+        PointF(
+            board.left + point.x * board.width,
+            board.top + point.y * board.height
+        )
+
+    private fun dp(value: Float): Float =
+        value * resources.displayMetrics.density
+
+    private data class BoardGeometry(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float
+    ) {
+        val width get() = right - left
+        val height get() = bottom - top
+        val centerX get() = (left + right) / 2f
+        val centerY get() = (top + bottom) / 2f
     }
 }
