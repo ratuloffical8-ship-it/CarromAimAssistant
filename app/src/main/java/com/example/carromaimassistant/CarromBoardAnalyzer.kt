@@ -3,28 +3,17 @@ package com.example.carromaimassistant
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PointF
-import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.sin
 
 /**
  * File: CarromBoardAnalyzer.kt
  * Path: app/src/main/java/com/example/carromaimassistant/CarromBoardAnalyzer.kt
  *
- * Purpose:
- * - Analyze a supplied screenshot or bitmap.
- * - Estimate the carrom board boundaries.
- * - Detect likely striker and coin positions by color.
- * - Calculate an idealized direct-shot angle and contact point.
- *
- * Important:
- * This is a basic image-processing analyzer, not a trained
- * carrom detector. Detection results depend on image colors,
- * lighting, board visibility, and screenshot quality.
- * It does not control the game or perform automatic shots.
+ * Basic screenshot color analysis and shot geometry.
+ * This is an approximate analyzer, not a trained detector.
  */
+
 class CarromBoardAnalyzer {
 
     data class BoardBounds(
@@ -33,26 +22,17 @@ class CarromBoardAnalyzer {
         val right: Float,
         val bottom: Float
     ) {
-        val width: Float
-            get() = right - left
+        val width get() = right - left
+        val height get() = bottom - top
 
-        val height: Float
-            get() = bottom - top
+        fun isValid() = width > 0f && height > 0f
 
-        fun isValid(): Boolean =
-            width > 0f && height > 0f
-
-        fun contains(point: PointF): Boolean =
-            point.x in left..right &&
-            point.y in top..bottom
+        fun contains(point: PointF) =
+            point.x in left..right && point.y in top..bottom
     }
 
     enum class PieceType {
-        STRIKER,
-        LIGHT_COIN,
-        DARK_COIN,
-        RED_COIN,
-        UNKNOWN
+        STRIKER, LIGHT_COIN, DARK_COIN, RED_COIN, UNKNOWN
     }
 
     data class Piece(
@@ -79,95 +59,66 @@ class CarromBoardAnalyzer {
         val message: String
     )
 
-    /**
-     * Analyze an image using simple color-based detection.
-     *
-     * The caller must supply a screenshot or image that actually
-     * contains a visible carrom board. This function does not
-     * capture the screen itself.
-     */
     fun analyze(bitmap: Bitmap): AnalysisResult {
         if (bitmap.width < 32 || bitmap.height < 32) {
             return AnalysisResult(
-                null,
-                emptyList(),
-                null,
-                emptyList(),
+                null, emptyList(), null, emptyList(),
                 "ছবিটি খুব ছোট।"
             )
         }
 
-        val board = estimateBoardBounds(bitmap)
-
-        if (board == null || !board.isValid()) {
-            return AnalysisResult(
-                null,
-                emptyList(),
-                null,
-                emptyList(),
-                "বোর্ডের সীমানা নির্ভরযোগ্যভাবে শনাক্ত হয়নি।"
+        val bounds = estimateBoardBounds(bitmap)
+            ?: return AnalysisResult(
+                null, emptyList(), null, emptyList(),
+                "বোর্ড শনাক্ত করা যায়নি।"
             )
-        }
 
-        val pieces = detectPieces(bitmap, board)
+        val pieces = detectPieces(bitmap, bounds)
         val striker = pieces
             .filter { it.type == PieceType.STRIKER }
             .maxByOrNull { it.confidence }
 
         val coins = pieces.filter {
             it.type == PieceType.LIGHT_COIN ||
-            it.type == PieceType.DARK_COIN ||
-            it.type == PieceType.RED_COIN
+                it.type == PieceType.DARK_COIN ||
+                it.type == PieceType.RED_COIN
         }
 
         return AnalysisResult(
-            board = board,
-            pieces = pieces,
-            striker = striker,
-            coins = coins,
-            message = if (pieces.isEmpty()) {
-                "বোর্ড পাওয়া গেছে, কিন্তু গুটি নির্ভরযোগ্যভাবে শনাক্ত হয়নি।"
+            bounds,
+            pieces,
+            striker,
+            coins,
+            if (pieces.isEmpty()) {
+                "বোর্ড পাওয়া গেছে, কিন্তু গুটি শনাক্ত হয়নি।"
             } else {
-                "প্রাথমিক বিশ্লেষণ সম্পন্ন। ফলাফল যাচাই করুন।"
+                "প্রাথমিক বিশ্লেষণ সম্পন্ন; ফলাফল যাচাই করুন।"
             }
         )
     }
 
-    /**
-     * Estimate board bounds from the visible non-dark area.
-     *
-     * This heuristic is suitable only for images where the board
-     * is visually distinct from a dark background. For accurate
-     * results, replace it with a board-specific detector.
-     */
     fun estimateBoardBounds(bitmap: Bitmap): BoardBounds? {
-        val width = bitmap.width
-        val height = bitmap.height
+        val w = bitmap.width
+        val h = bitmap.height
+        val step = maxOf(1, minOf(w, h) / 300)
 
-        val step = maxOf(1, minOf(width, height) / 300)
-
-        var minX = width
-        var minY = height
+        var minX = w
+        var minY = h
         var maxX = -1
         var maxY = -1
 
-        for (y in 0 until height step step) {
-            for (x in 0 until width step step) {
-                val color = bitmap.getPixel(x, y)
+        for (y in 0 until h step step) {
+            for (x in 0 until w step step) {
+                val c = bitmap.getPixel(x, y)
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
 
-                val r = Color.red(color)
-                val g = Color.green(color)
-                val b = Color.blue(color)
+                val boardColor =
+                    r > 100 && g > 65 && b > 25 &&
+                    r >= g && g >= b * 0.75
 
-                val brightness = (r + g + b) / 3
-                val warmBoardColor =
-                    r > 100 &&
-                    g > 65 &&
-                    b > 25 &&
-                    r >= g &&
-                    g >= b * 0.75
-
-                if (brightness > 75 && warmBoardColor) {
+                if (boardColor) {
                     minX = minOf(minX, x)
                     minY = minOf(minY, y)
                     maxX = maxOf(maxX, x)
@@ -176,37 +127,22 @@ class CarromBoardAnalyzer {
             }
         }
 
-        if (maxX <= minX || maxY <= minY) {
-            return null
-        }
+        if (maxX <= minX || maxY <= minY) return null
 
         val bounds = BoardBounds(
-            left = minX.toFloat(),
-            top = minY.toFloat(),
-            right = maxX.toFloat(),
-            bottom = maxY.toFloat()
+            minX.toFloat(), minY.toFloat(),
+            maxX.toFloat(), maxY.toFloat()
         )
 
-        val aspectRatio = bounds.width / bounds.height
-
-        if (aspectRatio !in 0.65f..1.45f) {
-            return null
-        }
-
-        return bounds
+        val ratio = bounds.width / bounds.height
+        return bounds.takeIf { ratio in 0.65f..1.45f }
     }
 
-    /**
-     * Basic color classification.
-     * Positions are approximate and may include false positives.
-     */
     fun detectPieces(
         bitmap: Bitmap,
         board: BoardBounds
     ): List<Piece> {
         if (!board.isValid()) return emptyList()
-
-        val result = mutableListOf<Piece>()
 
         val left = board.left.toInt().coerceIn(0, bitmap.width - 1)
         val top = board.top.toInt().coerceIn(0, bitmap.height - 1)
@@ -214,53 +150,30 @@ class CarromBoardAnalyzer {
         val bottom = board.bottom.toInt().coerceIn(top + 1, bitmap.height)
 
         val step = maxOf(1, minOf(right - left, bottom - top) / 250)
-
-        val minPieceRadius =
-            minOf(board.width, board.height) * 0.006f
-
-        val maxPieceRadius =
-            minOf(board.width, board.height) * 0.065f
-
+        val radius = minOf(board.width, board.height) * 0.012f
         val candidates = mutableListOf<Piece>()
 
         for (y in top until bottom step step) {
             for (x in left until right step step) {
-                val color = bitmap.getPixel(x, y)
-                val r = Color.red(color)
-                val g = Color.green(color)
-                val b = Color.blue(color)
-
-                val type = classifyColor(r, g, b)
-                    ?: continue
-
-                // Group nearby pixels only approximately.
-                // This is not a full connected-component detector.
-                val radius = minPieceRadius * 1.8f
+                val c = bitmap.getPixel(x, y)
+                val type = classifyColor(
+                    Color.red(c), Color.green(c), Color.blue(c)
+                ) ?: continue
 
                 candidates.add(
-                    Piece(
-                        center = PointF(x.toFloat(), y.toFloat()),
-                        radius = radius.coerceIn(
-                            minPieceRadius,
-                            maxPieceRadius
-                        ),
-                        type = type,
-                        confidence = 0.45f
-                    )
+                    Piece(PointF(x.toFloat(), y.toFloat()), radius, type, 0.45f)
                 )
             }
         }
 
-        // Merge nearby candidates of the same type into approximate
-        // centers to avoid returning every colored pixel separately.
+        val result = mutableListOf<Piece>()
         for (candidate in candidates) {
-            val existing = result.firstOrNull {
+            val nearby = result.indexOfFirst {
                 it.type == candidate.type &&
-                distance(it.center, candidate.center) <
-                    candidate.radius * 2.5f
+                    distance(it.center, candidate.center) < radius * 2.5f
             }
 
-            if (existing == null) {
+            if (nearby < 0) {
                 result.add(candidate)
             }
         }
@@ -268,23 +181,15 @@ class CarromBoardAnalyzer {
         return result
     }
 
-    private fun classifyColor(
-        r: Int,
-        g: Int,
-        b: Int
-    ): PieceType? {
-        // Red queen: red-dominant pixels.
+    private fun classifyColor(r: Int, g: Int, b: Int): PieceType? {
         if (r > 145 && r > g * 1.35 && r > b * 1.25) {
             return PieceType.RED_COIN
         }
 
-        // Dark coins and striker cannot reliably be distinguished
-        // by color alone.
         if (r < 65 && g < 65 && b < 65) {
             return PieceType.DARK_COIN
         }
 
-        // Light coins / white striker candidates.
         if (r > 205 && g > 195 && b > 175) {
             return PieceType.LIGHT_COIN
         }
@@ -292,14 +197,6 @@ class CarromBoardAnalyzer {
         return null
     }
 
-    /**
-     * Calculate the direct-shot line and the idealized contact point.
-     *
-     * striker and target must use the same coordinate system as
-     * the screenshot. targetRadius is the approximate target radius.
-     *
-     * This is a geometric estimate, not a physics simulation.
-     */
     fun calculateDirectShot(
         striker: PointF,
         target: PointF,
@@ -309,27 +206,17 @@ class CarromBoardAnalyzer {
         val dy = target.y - striker.y
         val distance = hypot(dx, dy)
 
-        if (
-            distance <= 0.001f ||
-            targetRadius < 0f
-        ) {
+        if (distance <= 0.001f || targetRadius < 0f) {
             return ShotGuide(
-                striker = striker,
-                target = target,
-                contactPoint = target,
-                angleDegrees = 0f,
-                distance = 0f,
-                valid = false
+                striker, target, target, 0f, 0f, false
             )
         }
 
-        val unitX = dx / distance
-        val unitY = dy / distance
-
-        // Contact point on the near side of the target.
+        val ux = dx / distance
+        val uy = dy / distance
         val contact = PointF(
-            target.x - unitX * targetRadius,
-            target.y - unitY * targetRadius
+            target.x - ux * targetRadius,
+            target.y - uy * targetRadius
         )
 
         val angle = Math.toDegrees(
@@ -340,21 +227,12 @@ class CarromBoardAnalyzer {
         ).toFloat()
 
         return ShotGuide(
-            striker = striker,
-            target = target,
-            contactPoint = contact,
-            angleDegrees = angle,
-            distance = distance,
-            valid = true
+            striker, target, contact, angle,
+            hypot(contact.x - striker.x, contact.y - striker.y),
+            true
         )
     }
 
-    /**
-     * Calculate a simple one-wall reflected target point.
-     *
-     * This unfolds the reflection geometrically. It does not
-     * account for friction, spin, collisions, or pocket geometry.
-     */
     fun calculateBankShot(
         striker: PointF,
         target: PointF,
@@ -366,41 +244,100 @@ class CarromBoardAnalyzer {
                 .copy(valid = false)
         }
 
-        val reflectedTarget = if (reflectFromVerticalWall) {
+        val reflected = if (reflectFromVerticalWall) {
             PointF(
-                if (target.x < (board.left + board.right) / 2f) {
+                if (target.x < (board.left + board.right) / 2f)
                     2f * board.right - target.x
-                } else {
-                    2f * board.left - target.x
-                },
+                else
+                    2f * board.left - target.x,
                 target.y
             )
         } else {
             PointF(
                 target.x,
-                if (target.y < (board.top + board.bottom) / 2f) {
+                if (target.y < (board.top + board.bottom) / 2f)
                     2f * board.bottom - target.y
-                } else {
+                else
                     2f * board.top - target.y
-                }
             )
         }
 
-        val dx = reflectedTarget.x - striker.x
-        val dy = reflectedTarget.y - striker.y
-
-        val angle = Math.toDegrees(
-            atan2(dy.toDouble(), dx.toDouble())
-        ).toFloat()
+        val dx = reflected.x - striker.x
+        val dy = reflected.y - striker.y
 
         return ShotGuide(
             striker = striker,
             target = target,
-            contactPoint = reflectedTarget,
-            angleDegrees = angle,
+            contactPoint = reflected,
+            angleDegrees = Math.toDegrees(
+                atan2(dy.toDouble(), dx.toDouble())
+            ).toFloat(),
             distance = hypot(dx, dy),
             valid = true
         )
+    }
+
+    /**
+     * Finds the first approximate board-edge bounce point
+     * for the guide view's illustrative bank-shot line.
+     */
+    fun calculateBankBounce(
+        striker: PointF,
+        target: PointF,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float
+    ): PointF? {
+        if (right <= left || bottom <= top) return null
+
+        val margin = (right - left) * 0.06f
+        val l = left + margin
+        val r = right - margin
+        val t = top + margin
+        val b = bottom - margin
+
+        val reflectedTargets = listOf(
+            PointF(2f * l - target.x, target.y),
+            PointF(2f * r - target.x, target.y),
+            PointF(target.x, 2f * t - target.y),
+            PointF(target.x, 2f * b - target.y)
+        )
+
+        for (reflected in reflectedTargets) {
+            val dx = reflected.x - striker.x
+            val dy = reflected.y - striker.y
+            if (hypot(dx, dy) < 1f) continue
+
+            val hits = mutableListOf<PointF>()
+
+            if (dx != 0f) {
+                val tx1 = (l - striker.x) / dx
+                val y1 = striker.y + tx1 * dy
+                if (tx1 > 0f && y1 in t..b) hits.add(PointF(l, y1))
+
+                val tx2 = (r - striker.x) / dx
+                val y2 = striker.y + tx2 * dy
+                if (tx2 > 0f && y2 in t..b) hits.add(PointF(r, y2))
+            }
+
+            if (dy != 0f) {
+                val ty1 = (t - striker.y) / dy
+                val x1 = striker.x + ty1 * dx
+                if (ty1 > 0f && x1 in l..r) hits.add(PointF(x1, t))
+
+                val ty2 = (b - striker.y) / dy
+                val x2 = striker.x + ty2 * dx
+                if (ty2 > 0f && x2 in l..r) hits.add(PointF(x2, b))
+            }
+
+            val first = hits.minByOrNull {
+                distance(striker, it)
+            }
+            if (first != null) return first
+        }
+
+        return null
     }
 
     private fun distance(a: PointF, b: PointF): Float =
