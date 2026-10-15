@@ -3,9 +3,10 @@
  * Path: app/src/main/java/com/example/carromaimassistant/MainActivity.kt
  *
  * কাজ:
- * 1. Screen capture permission নেওয়া
- * 2. ScreenCaptureService চালু ও বন্ধ করা
- * 3. Overlay permission যাচাই করা
+ * - Overlay permission যাচাই
+ * - Screen capture permission নেওয়া
+ * - ScreenCaptureService ও FloatingBubbleService চালু করা
+ * - সব সার্ভিস বন্ধ করা
  */
 
 package com.example.carromaimassistant
@@ -33,16 +34,13 @@ class MainActivity : Activity() {
     }
 
     private lateinit var statusText: TextView
-    private lateinit var startButton: Button
-    private lateinit var stopButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        createScreen()
-        updateStatus("প্রস্তুত")
+        createUI()
     }
 
-    private fun createScreen() {
+    private fun createUI() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -56,22 +54,23 @@ class MainActivity : Activity() {
         }
 
         statusText = TextView(this).apply {
+            text = "Status: Ready"
             textSize = 16f
             gravity = Gravity.CENTER
             setPadding(0, 24, 0, 24)
         }
 
-        startButton = Button(this).apply {
-            text = "Start Capture"
+        val startButton = Button(this).apply {
+            text = "Start Assistant"
             setOnClickListener {
                 checkOverlayPermission()
             }
         }
 
-        stopButton = Button(this).apply {
-            text = "Stop Capture"
+        val stopButton = Button(this).apply {
+            text = "Stop Assistant"
             setOnClickListener {
-                stopScreenCapture()
+                stopAssistant()
             }
         }
 
@@ -157,68 +156,75 @@ class MainActivity : Activity() {
                 ) {
                     requestScreenCapturePermission()
                 } else {
-                    updateStatus("Overlay permission প্রয়োজন")
-                    showMessage("অনুগ্রহ করে Overlay permission চালু করো")
+                    updateStatus("Overlay permission denied")
+                    showMessage("Overlay permission চালু করতে হবে")
                 }
             }
 
             REQUEST_SCREEN_CAPTURE -> {
                 if (resultCode == RESULT_OK && data != null) {
-                    startScreenCaptureService(resultCode, data)
+                    startAssistantServices(resultCode, data)
                 } else {
-                    updateStatus("Screen capture অনুমতি দেওয়া হয়নি")
-                    showMessage("স্ক্রিন ক্যাপচারের অনুমতি প্রয়োজন")
+                    updateStatus("Screen capture permission denied")
+                    showMessage("Screen capture অনুমতি দেওয়া হয়নি")
                 }
             }
         }
     }
 
-    private fun startScreenCaptureService(
+    private fun startAssistantServices(
         resultCode: Int,
         resultData: Intent
     ) {
-        val serviceIntent = Intent(
-            this,
-            ScreenCaptureService::class.java
-        ).apply {
-            putExtra(
-                ScreenCaptureService.EXTRA_RESULT_CODE,
-                resultCode
-            )
-            putExtra(
-                ScreenCaptureService.EXTRA_RESULT_DATA,
-                resultData
-            )
-        }
-
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent)
-            } else {
-                startService(serviceIntent)
+            val captureIntent = Intent(
+                this,
+                ScreenCaptureService::class.java
+            ).apply {
+                putExtra(
+                    ScreenCaptureService.EXTRA_RESULT_CODE,
+                    resultCode
+                )
+                putExtra(
+                    ScreenCaptureService.EXTRA_RESULT_DATA,
+                    resultData
+                )
             }
 
-            updateStatus("Screen capture চালু করার অনুরোধ পাঠানো হয়েছে")
-            showMessage("Screen capture শুরু করার অনুরোধ পাঠানো হয়েছে")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(captureIntent)
+            } else {
+                startService(captureIntent)
+            }
+
+            startService(
+                Intent(this, FloatingBubbleService::class.java)
+            )
+
+            updateStatus("Assistant start requested")
+            showMessage("Assistant চালু করার অনুরোধ পাঠানো হয়েছে")
+
         } catch (e: Exception) {
-            updateStatus("Service চালু করা যায়নি")
-            showMessage("Service error: ${e.message ?: "Unknown error"}")
+            updateStatus("Could not start assistant")
+            showMessage("ত্রুটি: ${e.message ?: "Unknown error"}")
         }
     }
 
-    private fun stopScreenCapture() {
+    private fun stopAssistant() {
         stopService(
             Intent(this, ScreenCaptureService::class.java)
         )
 
-        updateStatus("Screen capture বন্ধ করার অনুরোধ পাঠানো হয়েছে")
-        showMessage("Screen capture বন্ধ করার অনুরোধ পাঠানো হয়েছে")
+        stopService(
+            Intent(this, FloatingBubbleService::class.java)
+        )
+
+        updateStatus("Assistant stopped")
+        showMessage("Assistant বন্ধ করার অনুরোধ পাঠানো হয়েছে")
     }
 
     private fun updateStatus(message: String) {
-        if (::statusText.isInitialized) {
-            statusText.text = "Status: $message"
-        }
+        statusText.text = "Status: $message"
     }
 
     private fun showMessage(message: String) {
