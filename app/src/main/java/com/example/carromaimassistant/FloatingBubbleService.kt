@@ -13,17 +13,19 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.graphics.drawable.GradientDrawable
 import kotlin.math.abs
 
 class FloatingBubbleService : Service() {
 
     private lateinit var windowManager: WindowManager
-    private var bubble: TextView? = null
+    private var bubble: ImageView? = null
     private var panel: View? = null
     private lateinit var bubbleParams: WindowManager.LayoutParams
 
@@ -44,10 +46,7 @@ class FloatingBubbleService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-
-        windowManager =
-            getSystemService(WINDOW_SERVICE) as WindowManager
-
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         showBubble()
     }
 
@@ -66,19 +65,20 @@ class FloatingBubbleService : Service() {
             y = dp(240)
         }
 
-        bubble = TextView(this).apply {
-            text = "🎯"
-            textSize = 27f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(90, 45, 155))
-            elevation = dp(8).toFloat()
-            contentDescription = "Open Aim Assistant"
+        bubble = ImageView(this).apply {
+            // app/src/main/res/drawable/app_logo.png
+            setImageResource(R.drawable.app_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Open Carrom Aim Assistant"
 
-            setOnTouchListener(createDragListener())
-            setOnClickListener {
-                togglePanel()
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(90, 45, 155))
             }
+
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            elevation = dp(8).toFloat()
+            setOnTouchListener(createDragListener())
         }
 
         windowManager.addView(bubble, bubbleParams)
@@ -120,42 +120,67 @@ class FloatingBubbleService : Service() {
 
                         try {
                             windowManager.updateViewLayout(
-                                bubble,
-                                bubbleParams
+                                bubble, bubbleParams
                             )
                         } catch (_: Exception) {
                         }
-
                         return true
                     }
 
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) view.performClick()
+                        if (!moved) {
+                            view.performClick()
+                        }
                         return true
                     }
-                }
 
+                    MotionEvent.ACTION_CANCEL -> return true
+                }
                 return false
+            }
+        }.let { listener ->
+            object : View.OnTouchListener {
+                override fun onTouch(
+                    view: View,
+                    event: MotionEvent
+                ): Boolean {
+                    val handled = listener.onTouch(view, event)
+                    if (event.action == MotionEvent.ACTION_UP &&
+                        abs(event.rawX).isFinite()
+                    ) {
+                        // Click is handled by performClick above.
+                    }
+                    return handled
+                }
             }
         }
 
     private fun togglePanel() {
         if (panel != null) {
-            try {
-                windowManager.removeView(panel)
-            } catch (_: Exception) {
-            }
-            panel = null
+            closePanel()
         } else {
             showPanel()
         }
     }
 
+    private fun closePanel() {
+        try {
+            panel?.let { windowManager.removeView(it) }
+        } catch (_: Exception) {
+        }
+        panel = null
+    }
+
     private fun showPanel() {
+        if (panel != null) return
+
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            setBackgroundColor(Color.rgb(250, 248, 255))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(250, 248, 255))
+                cornerRadius = dp(14).toFloat()
+            }
         }
 
         val header = LinearLayout(this).apply {
@@ -176,7 +201,7 @@ class FloatingBubbleService : Service() {
         header.addView(Button(this).apply {
             text = "বন্ধ"
             isAllCaps = false
-            setOnClickListener { togglePanel() }
+            setOnClickListener { closePanel() }
         })
 
         card.addView(header)
@@ -185,6 +210,7 @@ class FloatingBubbleService : Service() {
             text = "সহায়ক সেটিংস"
             textSize = 14f
             setTextColor(Color.DKGRAY)
+            setPadding(0, dp(8), 0, dp(8))
         })
 
         addSetting(card, "Aim Guide", "aim", true)
@@ -194,28 +220,27 @@ class FloatingBubbleService : Service() {
 
         card.addView(TextView(this).apply {
             text = """
-                দ্রষ্টব্য:
-                এই সুইচগুলো সেটিংস সংরক্ষণ করে।
-                গেমের স্ক্রিন বিশ্লেষণ, trajectory calculation
-                এবং অটো-শট এখনো যুক্ত হয়নি।
+                অবস্থা:
+                সেটিংস সংরক্ষিত হচ্ছে।
+                বোর্ডের গুটি শনাক্ত করতে স্ক্রিন বিশ্লেষণ
+                এবং অনুমতি প্রয়োজন।
+                এই সংস্করণে স্বয়ংক্রিয় শট চালু নেই।
             """.trimIndent()
             textSize = 12f
             setTextColor(Color.GRAY)
-            setPadding(0, dp(10), 0, dp(10))
+            setPadding(0, dp(12), 0, dp(12))
         })
 
         card.addView(Button(this).apply {
             text = "বাবল লুকান"
             isAllCaps = false
-
             setOnClickListener {
+                closePanel()
                 bubble?.visibility = View.GONE
-                togglePanel()
-
                 Toast.makeText(
                     this@FloatingBubbleService,
-                    "বাবল লুকানো হয়েছে।",
-                    Toast.LENGTH_SHORT
+                    "বাবল লুকানো হয়েছে। অ্যাপ খুলে আবার চালু করুন।",
+                    Toast.LENGTH_LONG
                 ).show()
             }
         })
@@ -229,14 +254,24 @@ class FloatingBubbleService : Service() {
             dp(310),
             dp(480),
             overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.CENTER
         }
 
         panel = scroll
-        windowManager.addView(scroll, panelParams)
+
+        try {
+            windowManager.addView(scroll, panelParams)
+        } catch (e: Exception) {
+            panel = null
+            Toast.makeText(
+                this,
+                "Panel খোলা যায়নি: ${e.message ?: "অনুমতি পরীক্ষা করুন"}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun addSetting(
@@ -250,13 +285,10 @@ class FloatingBubbleService : Service() {
             textSize = 14f
             setTextColor(Color.rgb(35, 42, 58))
             isChecked = prefs.getBoolean(key, defaultValue)
-
             setPadding(0, dp(5), 0, dp(5))
 
             setOnCheckedChangeListener { _, enabled ->
-                prefs.edit()
-                    .putBoolean(key, enabled)
-                    .apply()
+                prefs.edit().putBoolean(key, enabled).apply()
             }
         }
 
@@ -270,19 +302,14 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onDestroy() {
-        try {
-            panel?.let { windowManager.removeView(it) }
-        } catch (_: Exception) {
-        }
+        closePanel()
 
         try {
             bubble?.let { windowManager.removeView(it) }
         } catch (_: Exception) {
         }
 
-        panel = null
         bubble = null
-
         super.onDestroy()
     }
 
