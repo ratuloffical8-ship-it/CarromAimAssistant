@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
@@ -19,7 +20,6 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import android.graphics.drawable.GradientDrawable
 import kotlin.math.abs
 
 class FloatingBubbleService : Service() {
@@ -66,26 +66,32 @@ class FloatingBubbleService : Service() {
         }
 
         bubble = ImageView(this).apply {
-            // app/src/main/res/drawable/app_logo.png
+            // একই PNG অ্যাপের আইকন ও বাবলে ব্যবহার করা হবে।
             setImageResource(R.drawable.app_logo)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "Open Carrom Aim Assistant"
+            setPadding(dp(4), dp(4), dp(4), dp(4))
 
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.rgb(90, 45, 155))
+                setColor(Color.rgb(40, 35, 65))
+                setStroke(dp(2), Color.rgb(145, 90, 255))
             }
 
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            clipToOutline = true
             elevation = dp(8).toFloat()
+            contentDescription = "Open Carrom Aim Assistant"
+
             setOnTouchListener(createDragListener())
+            setOnClickListener {
+                togglePanel()
+            }
         }
 
         windowManager.addView(bubble, bubbleParams)
     }
 
-    private fun createDragListener() =
-        object : View.OnTouchListener {
+    private fun createDragListener(): View.OnTouchListener {
+        return object : View.OnTouchListener {
 
             private var startX = 0
             private var startY = 0
@@ -119,18 +125,19 @@ class FloatingBubbleService : Service() {
                         bubbleParams.y = startY + dy
 
                         try {
-                            windowManager.updateViewLayout(
-                                bubble, bubbleParams
-                            )
+                            bubble?.let {
+                                windowManager.updateViewLayout(
+                                    it,
+                                    bubbleParams
+                                )
+                            }
                         } catch (_: Exception) {
                         }
                         return true
                     }
 
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) {
-                            view.performClick()
-                        }
+                        if (!moved) view.performClick()
                         return true
                     }
 
@@ -138,22 +145,8 @@ class FloatingBubbleService : Service() {
                 }
                 return false
             }
-        }.let { listener ->
-            object : View.OnTouchListener {
-                override fun onTouch(
-                    view: View,
-                    event: MotionEvent
-                ): Boolean {
-                    val handled = listener.onTouch(view, event)
-                    if (event.action == MotionEvent.ACTION_UP &&
-                        abs(event.rawX).isFinite()
-                    ) {
-                        // Click is handled by performClick above.
-                    }
-                    return handled
-                }
-            }
         }
+    }
 
     private fun togglePanel() {
         if (panel != null) {
@@ -164,9 +157,11 @@ class FloatingBubbleService : Service() {
     }
 
     private fun closePanel() {
-        try {
-            panel?.let { windowManager.removeView(it) }
-        } catch (_: Exception) {
+        panel?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
         }
         panel = null
     }
@@ -179,7 +174,8 @@ class FloatingBubbleService : Service() {
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(250, 248, 255))
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.LTGRAY)
             }
         }
 
@@ -210,7 +206,7 @@ class FloatingBubbleService : Service() {
             text = "সহায়ক সেটিংস"
             textSize = 14f
             setTextColor(Color.DKGRAY)
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(0, dp(8), 0, dp(6))
         })
 
         addSetting(card, "Aim Guide", "aim", true)
@@ -220,11 +216,12 @@ class FloatingBubbleService : Service() {
 
         card.addView(TextView(this).apply {
             text = """
-                অবস্থা:
-                সেটিংস সংরক্ষিত হচ্ছে।
-                বোর্ডের গুটি শনাক্ত করতে স্ক্রিন বিশ্লেষণ
-                এবং অনুমতি প্রয়োজন।
-                এই সংস্করণে স্বয়ংক্রিয় শট চালু নেই।
+                নির্দেশনা:
+                • সুইচের পছন্দ সংরক্ষিত থাকবে।
+                • এই সুইচগুলো নিজেরা গুটি শনাক্ত করে না।
+                • বোর্ড বিশ্লেষণ ও শটের রেখা দেখানোর জন্য
+                  আলাদা গাইড মডিউল প্রয়োজন।
+                • স্বয়ংক্রিয় শট নেওয়া এই সংস্করণে চালু নেই।
             """.trimIndent()
             textSize = 12f
             setTextColor(Color.GRAY)
@@ -232,22 +229,15 @@ class FloatingBubbleService : Service() {
         })
 
         card.addView(Button(this).apply {
-            text = "বাবল লুকান"
+            text = "প্যানেল বন্ধ করুন"
             isAllCaps = false
-            setOnClickListener {
-                closePanel()
-                bubble?.visibility = View.GONE
-                Toast.makeText(
-                    this@FloatingBubbleService,
-                    "বাবল লুকানো হয়েছে। অ্যাপ খুলে আবার চালু করুন।",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+            setOnClickListener { closePanel() }
         })
 
         val scroll = ScrollView(this).apply {
             addView(card)
             isFillViewport = true
+            setBackgroundColor(Color.TRANSPARENT)
         }
 
         val panelParams = WindowManager.LayoutParams(
@@ -268,8 +258,8 @@ class FloatingBubbleService : Service() {
             panel = null
             Toast.makeText(
                 this,
-                "Panel খোলা যায়নি: ${e.message ?: "অনুমতি পরীক্ষা করুন"}",
-                Toast.LENGTH_SHORT
+                "প্যানেল খোলা যায়নি: ${e.message}",
+                Toast.LENGTH_LONG
             ).show()
         }
     }
@@ -301,12 +291,22 @@ class FloatingBubbleService : Service() {
         )
     }
 
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int
+    ): Int {
+        return START_STICKY
+    }
+
     override fun onDestroy() {
         closePanel()
 
-        try {
-            bubble?.let { windowManager.removeView(it) }
-        } catch (_: Exception) {
+        bubble?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+            }
         }
 
         bubble = null
