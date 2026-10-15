@@ -213,6 +213,25 @@ class FloatingBubbleService : Service() {
         addSetting(card, "Angle Guide", "angle", true)
         addSetting(card, "Bank Shot Guide", "bank", true)
         addSetting(card, "Auto Assist (পরীক্ষামূলক)", "auto", false)
+        val guideTitle = TextView(this).apply {
+    text = "ক্যারম বোর্ড — শট গাইড"
+    textSize = 16f
+    typeface = Typeface.DEFAULT_BOLD
+    setTextColor(Color.rgb(27, 35, 55))
+    setPadding(0, dp(12), 0, dp(8))
+}
+
+card.addView(guideTitle)
+
+val guideView = CarromGuideView(this)
+
+card.addView(
+    guideView,
+    LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        dp(330)
+    )
+)
 
         card.addView(TextView(this).apply {
             text = """
