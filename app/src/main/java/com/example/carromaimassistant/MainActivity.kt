@@ -1,19 +1,24 @@
 /*
  * File: MainActivity.kt
  * Path: app/src/main/java/com/example/carromaimassistant/MainActivity.kt
+ * Status: আপডেট
  *
  * কাজ:
  * - Overlay permission যাচাই
- * - Screen capture permission নেওয়া
+ * - Android 13+ এ নোটিফিকেশন permission চাওয়া
+ * - Screen capture permission নেওয়া
  * - ScreenCaptureService ও FloatingBubbleService চালু করা
  * - সব সার্ভিস বন্ধ করা
+ * - ব্যবহারের ধাপ দেখানো
  */
 
 package com.example.carromaimassistant
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -23,6 +28,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -31,6 +37,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_SCREEN_CAPTURE = 2001
         private const val REQUEST_OVERLAY_PERMISSION = 2002
+        private const val REQUEST_NOTIFICATIONS = 2003
     }
 
     private lateinit var statusText: TextView
@@ -40,11 +47,15 @@ class MainActivity : Activity() {
         createUI()
     }
 
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
     private fun createUI() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(32, 32, 32, 32)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(32), dp(16), dp(32))
         }
 
         val title = TextView(this).apply {
@@ -57,7 +68,7 @@ class MainActivity : Activity() {
             text = "Status: Ready"
             textSize = 16f
             gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 24)
+            setPadding(0, dp(16), 0, dp(16))
         }
 
         val startButton = Button(this).apply {
@@ -74,59 +85,78 @@ class MainActivity : Activity() {
             }
         }
 
-        root.addView(
-            title,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+        val help = TextView(this).apply {
+            text = "ব্যবহারের ধাপ:\n" +
+                "১. Start চাপুন ও অনুমতি দিন, তারপর গেম খুলুন।\n" +
+                "২. CA বাবলে ট্যাপ করে Calibrate চালু করুন।\n" +
+                "৩. TL হ্যান্ডেল টেনে বোর্ডের বাম-ওপর কোণে, " +
+                "BR হ্যান্ডেল টেনে ডান-নিচ কোণে বসান " +
+                "(হলুদ বৃত্ত গুটির ওপর বসছে কিনা দেখুন)।\n" +
+                "৪. S হ্যান্ডেল গেমের স্ট্রাইকারের ওপর বসান।\n" +
+                "৫. Calibrate বন্ধ করুন; সেরা শটের লাইন ও কোণ দেখাবে।\n\n" +
+                "নোট: গুটি শনাক্তকরণ রঙ-ভিত্তিক ও আনুমানিক। " +
+                "প্রতিবার শটের আগে ফলাফল চোখে যাচাই করুন।"
+            textSize = 14f
+            setPadding(0, dp(24), 0, 0)
+        }
+
+        val matchWidth = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
         )
 
-        root.addView(
-            statusText,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
+        root.addView(title, matchWidth)
+        root.addView(statusText, matchWidth)
+        root.addView(startButton, matchWidth)
+        root.addView(stopButton, matchWidth)
+        root.addView(help, matchWidth)
 
-        root.addView(
-            startButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        root.addView(
-            stopButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        setContentView(root)
+        val scroll = ScrollView(this)
+        scroll.addView(root)
+        setContentView(scroll)
     }
 
     private fun checkOverlayPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-            !Settings.canDrawOverlays(this)
-        ) {
+        if (!Settings.canDrawOverlays(this)) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")
             )
 
             @Suppress("DEPRECATION")
-            startActivityForResult(
-                intent,
-                REQUEST_OVERLAY_PERMISSION
+            startActivityForResult(intent, REQUEST_OVERLAY_PERMISSION)
+            return
+        }
+
+        requestNotificationPermissionThenCapture()
+    }
+
+    private fun requestNotificationPermissionThenCapture() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATIONS
             )
             return
         }
 
         requestScreenCapturePermission()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+
+        if (requestCode == REQUEST_NOTIFICATIONS) {
+            // নোটিফিকেশন অনুমতি না দিলেও সার্ভিস চলবে; শুধু নোটিফিকেশন দেখা যাবে না
+            requestScreenCapturePermission()
+        }
     }
 
     private fun requestScreenCapturePermission() {
@@ -151,10 +181,8 @@ class MainActivity : Activity() {
 
         when (requestCode) {
             REQUEST_OVERLAY_PERMISSION -> {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                    Settings.canDrawOverlays(this)
-                ) {
-                    requestScreenCapturePermission()
+                if (Settings.canDrawOverlays(this)) {
+                    requestNotificationPermissionThenCapture()
                 } else {
                     updateStatus("Overlay permission denied")
                     showMessage("Overlay permission চালু করতে হবে")
@@ -166,7 +194,7 @@ class MainActivity : Activity() {
                     startAssistantServices(resultCode, data)
                 } else {
                     updateStatus("Screen capture permission denied")
-                    showMessage("Screen capture অনুমতি দেওয়া হয়নি")
+                    showMessage("Screen capture অনুমতি দেওয়া হয়নি")
                 }
             }
         }
@@ -177,32 +205,25 @@ class MainActivity : Activity() {
         resultData: Intent
     ) {
         try {
+            CarromAnalysisStore.clear()
+            AssistantState.ensureDefaults(this)
+
             val captureIntent = Intent(
                 this,
                 ScreenCaptureService::class.java
             ).apply {
-                putExtra(
-                    ScreenCaptureService.EXTRA_RESULT_CODE,
-                    resultCode
-                )
-                putExtra(
-                    ScreenCaptureService.EXTRA_RESULT_DATA,
-                    resultData
-                )
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, resultData)
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(captureIntent)
-            } else {
-                startService(captureIntent)
-            }
+            startForegroundService(captureIntent)
+            startService(Intent(this, FloatingBubbleService::class.java))
 
-            startService(
-                Intent(this, FloatingBubbleService::class.java)
-            )
+            updateStatus("Assistant started")
+            showMessage("Assistant চালু হয়েছে; এখন গেম খুলুন")
 
-            updateStatus("Assistant start requested")
-            showMessage("Assistant চালু করার অনুরোধ পাঠানো হয়েছে")
+            // অ্যাপ ব্যাকগ্রাউন্ডে পাঠানো, যাতে ব্যবহারকারী গেমে যেতে পারেন
+            moveTaskToBack(true)
 
         } catch (e: Exception) {
             updateStatus("Could not start assistant")
@@ -211,16 +232,12 @@ class MainActivity : Activity() {
     }
 
     private fun stopAssistant() {
-        stopService(
-            Intent(this, ScreenCaptureService::class.java)
-        )
-
-        stopService(
-            Intent(this, FloatingBubbleService::class.java)
-        )
+        stopService(Intent(this, ScreenCaptureService::class.java))
+        stopService(Intent(this, FloatingBubbleService::class.java))
+        CarromAnalysisStore.clear()
 
         updateStatus("Assistant stopped")
-        showMessage("Assistant বন্ধ করার অনুরোধ পাঠানো হয়েছে")
+        showMessage("Assistant বন্ধ করা হয়েছে")
     }
 
     private fun updateStatus(message: String) {
