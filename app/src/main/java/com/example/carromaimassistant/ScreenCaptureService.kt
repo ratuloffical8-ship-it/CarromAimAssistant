@@ -378,7 +378,8 @@ class ScreenCaptureService : Service() {
         } finally {
             try {
                 stopForeground(STOP_FOREGROUND_REMOVE)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "stopForeground failed.", e)
             }
             stopSelf()
         }
