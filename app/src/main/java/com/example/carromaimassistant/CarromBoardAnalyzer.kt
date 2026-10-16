@@ -1,345 +1,355 @@
+/*
+ * File: CarromBoardAnalyzer.kt
+ * Path: app/src/main/java/com/example/carromaimassistant/CarromBoardAnalyzer.kt
+ * Status: আপডেট
+ *
+ * কাজ:
+ * - ব্যবহারকারীর মিলিয়ে দেওয়া বোর্ডের ফ্রেমের ভেতরের ছবি ২৪০×২৪০ গ্রিডে ছোট করা
+ * - রঙ (HSV) দেখে সাদা / কালো / লাল (Queen) গুটির পিক্সেল আলাদা করা
+ * - Connected-component দিয়ে গোল গুটি চেনা (আকার ও গোলাকৃতি যাচাই সহ)
+ * - পকেটের কালো অংশ বাদ দেওয়া
+ * - লেগে থাকা একাধিক গুটির ঝাঁক k-means দিয়ে ভাগ করা
+ *
+ * নোট: এটি রঙ-ভিত্তিক আনুমানিক বিশ্লেষণ। গেমের থিম/গুটির রঙ আলাদা হলে
+ * ফলাফল ভুল হতে পারে। ফলাফল সবসময় চোখে যাচাই করুন।
+ * সব অবস্থান স্ক্রিন পিক্সেলে ফেরত দেওয়া হয়।
+ */
+
 package com.example.carromaimassistant
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.PointF
-import kotlin.math.atan2
-import kotlin.math.hypot
-
-/**
- * File: CarromBoardAnalyzer.kt
- * Path: app/src/main/java/com/example/carromaimassistant/CarromBoardAnalyzer.kt
- *
- * Basic screenshot color analysis and shot geometry.
- * This is an approximate analyzer, not a trained detector.
- */
+import kotlin.math.PI
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class CarromBoardAnalyzer {
 
-    data class BoardBounds(
-        val left: Float,
-        val top: Float,
-        val right: Float,
-        val bottom: Float
-    ) {
-        val width get() = right - left
-        val height get() = bottom - top
-
-        fun isValid() = width > 0f && height > 0f
-
-        fun contains(point: PointF) =
-            point.x in left..right && point.y in top..bottom
-    }
-
-    enum class PieceType {
-        STRIKER, LIGHT_COIN, DARK_COIN, RED_COIN, UNKNOWN
-    }
+    enum class PieceType { LIGHT_COIN, DARK_COIN, RED_COIN }
 
     data class Piece(
-        val center: PointF,
+        val center: Pt,
         val radius: Float,
-        val type: PieceType,
-        val confidence: Float
-    )
-
-    data class ShotGuide(
-        val striker: PointF,
-        val target: PointF,
-        val contactPoint: PointF,
-        val angleDegrees: Float,
-        val distance: Float,
-        val valid: Boolean
+        val type: PieceType
     )
 
     data class AnalysisResult(
-        val board: BoardBounds?,
-        val pieces: List<Piece>,
-        val striker: Piece?,
+        val board: Board,
         val coins: List<Piece>,
-        val message: String
+        val message: String,
+        val timestampMs: Long
     )
 
-    fun analyze(bitmap: Bitmap): AnalysisResult {
-        if (bitmap.width < 32 || bitmap.height < 32) {
-            return AnalysisResult(
-                null, emptyList(), null, emptyList(),
-                "ছবিটি খুব ছোট।"
-            )
-        }
+    private class Cluster(val x: Float, val y: Float, val count: Int)
 
-        val bounds = estimateBoardBounds(bitmap)
-            ?: return AnalysisResult(
-                null, emptyList(), null, emptyList(),
-                "বোর্ড শনাক্ত করা যায়নি।"
-            )
+    companion object {
+        private const val GRID = 240
 
-        val pieces = detectPieces(bitmap, bounds)
-        val striker = pieces
-            .filter { it.type == PieceType.STRIKER }
-            .maxByOrNull { it.confidence }
+        private const val NONE: Byte = 0
+        private const val LIGHT: Byte = 1
+        private const val DARK: Byte = 2
+        private const val RED: Byte = 3
 
-        val coins = pieces.filter {
-            it.type == PieceType.LIGHT_COIN ||
-                it.type == PieceType.DARK_COIN ||
-                it.type == PieceType.RED_COIN
-        }
-
-        return AnalysisResult(
-            bounds,
-            pieces,
-            striker,
-            coins,
-            if (pieces.isEmpty()) {
-                "বোর্ড পাওয়া গেছে, কিন্তু গুটি শনাক্ত হয়নি।"
-            } else {
-                "প্রাথমিক বিশ্লেষণ সম্পন্ন; ফলাফল যাচাই করুন।"
-            }
-        )
+        private const val MIN_AREA_RATIO = 0.45f
+        private const val MAX_SINGLE_RATIO = 1.7f
+        private const val MAX_CLUSTER_RATIO = 8f
+        private const val MAX_COINS = 40
     }
 
-    fun estimateBoardBounds(bitmap: Bitmap): BoardBounds? {
-        val w = bitmap.width
-        val h = bitmap.height
-        val step = maxOf(1, minOf(w, h) / 300)
+    // একই থ্রেড (ক্যাপচার থ্রেড) থেকে ব্যবহারের জন্য পুনর্ব্যবহারযোগ্য বাফার
+    private val pixels = IntArray(GRID * GRID)
+    private val codes = ByteArray(GRID * GRID)
+    private val visited = BooleanArray(GRID * GRID)
+    private val queue = IntArray(GRID * GRID)
+    private val hsv = FloatArray(3)
 
-        var minX = w
-        var minY = h
-        var maxX = -1
-        var maxY = -1
+    fun analyze(bitmap: Bitmap, board: Board): AnalysisResult {
+        val now = System.currentTimeMillis()
 
-        for (y in 0 until h step step) {
-            for (x in 0 until w step step) {
-                val c = bitmap.getPixel(x, y)
-                val r = Color.red(c)
-                val g = Color.green(c)
-                val b = Color.blue(c)
+        if (!board.isValid()) {
+            return AnalysisResult(board, emptyList(), "বোর্ডের ফ্রেম ঠিক নেই।", now)
+        }
 
-                val boardColor =
-                    r > 100 && g > 65 && b > 25 &&
-                    r >= g && g >= b * 0.75
+        // বোর্ডের অংশ ছবির ভেতরে কেটে নেওয়া
+        val cl = floor(board.left).toInt().coerceIn(0, bitmap.width - 1)
+        val ct = floor(board.top).toInt().coerceIn(0, bitmap.height - 1)
+        val cr = ceil(board.right).toInt().coerceIn(cl + 1, bitmap.width)
+        val cb = ceil(board.bottom).toInt().coerceIn(ct + 1, bitmap.height)
+        val cw = cr - cl
+        val ch = cb - ct
 
-                if (boardColor) {
-                    minX = minOf(minX, x)
-                    minY = minOf(minY, y)
-                    maxX = maxOf(maxX, x)
-                    maxY = maxOf(maxY, y)
+        if (cw < 64 || ch < 64) {
+            return AnalysisResult(
+                board, emptyList(),
+                "বোর্ড স্ক্রিনের বাইরে; ফ্রেম ঠিক করুন।", now
+            )
+        }
+
+        val crop = Bitmap.createBitmap(bitmap, cl, ct, cw, ch)
+        val scaled = Bitmap.createScaledBitmap(crop, GRID, GRID, true)
+        scaled.getPixels(pixels, 0, GRID, 0, 0, GRID, GRID)
+        if (scaled !== crop) scaled.recycle()
+        if (crop !== bitmap) crop.recycle()
+
+        val scaleX = cw / GRID.toFloat()
+        val scaleY = ch / GRID.toFloat()
+        val avgScale = (scaleX + scaleY) / 2f
+
+        // গ্রিডে একটি গুটির প্রত্যাশিত ব্যাসার্ধ ও ক্ষেত্রফল
+        val expR = board.coinRadius / avgScale
+        val expArea = PI.toFloat() * expR * expR
+
+        val total = GRID * GRID
+        for (i in 0 until total) {
+            Color.colorToHSV(pixels[i], hsv)
+            codes[i] = classify(hsv[0], hsv[1], hsv[2])
+        }
+        visited.fill(false)
+
+        val pockets = CarromGeometry.pockets(board)
+        val pocketLimit = board.pocketRadius * 1.7f
+        val margin = board.coinRadius * 0.5f
+
+        fun sx(gx: Float): Float = cl + (gx + 0.5f) * scaleX
+        fun sy(gy: Float): Float = ct + (gy + 0.5f) * scaleY
+
+        fun nearPocket(p: Pt): Boolean {
+            for (pk in pockets) {
+                if (p.distanceTo(pk) < pocketLimit) return true
+            }
+            return false
+        }
+
+        fun insideBoard(p: Pt): Boolean =
+            p.x in (board.left + margin)..(board.right - margin) &&
+                p.y in (board.top + margin)..(board.bottom - margin)
+
+        val found = ArrayList<Piece>()
+        val fixedRadius = board.coinRadius
+
+        for (start in 0 until total) {
+            val code = codes[start]
+            if (code == NONE || visited[start]) continue
+
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            visited[start] = true
+
+            var minX = GRID
+            var maxX = -1
+            var minY = GRID
+            var maxY = -1
+            var sumX = 0L
+            var sumY = 0L
+
+            while (head < tail) {
+                val idx = queue[head++]
+                val x = idx % GRID
+                val y = idx / GRID
+
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+                sumX += x
+                sumY += y
+
+                if (x > 0) {
+                    val n = idx - 1
+                    if (!visited[n] && codes[n] == code) {
+                        visited[n] = true
+                        queue[tail++] = n
+                    }
+                }
+                if (x < GRID - 1) {
+                    val n = idx + 1
+                    if (!visited[n] && codes[n] == code) {
+                        visited[n] = true
+                        queue[tail++] = n
+                    }
+                }
+                if (y > 0) {
+                    val n = idx - GRID
+                    if (!visited[n] && codes[n] == code) {
+                        visited[n] = true
+                        queue[tail++] = n
+                    }
+                }
+                if (y < GRID - 1) {
+                    val n = idx + GRID
+                    if (!visited[n] && codes[n] == code) {
+                        visited[n] = true
+                        queue[tail++] = n
+                    }
+                }
+            }
+
+            val area = tail
+            val areaF = area.toFloat()
+            if (areaF < expArea * MIN_AREA_RATIO ||
+                areaF > expArea * MAX_CLUSTER_RATIO
+            ) {
+                continue
+            }
+
+            val centroid = Pt(
+                sx(sumX.toFloat() / area),
+                sy(sumY.toFloat() / area)
+            )
+            if (nearPocket(centroid)) continue
+
+            val type = when (code) {
+                LIGHT -> PieceType.LIGHT_COIN
+                DARK -> PieceType.DARK_COIN
+                else -> PieceType.RED_COIN
+            }
+
+            val w = maxX - minX + 1
+            val h = maxY - minY + 1
+            val fill = areaF / (w * h)
+            val aspect = w.toFloat() / h
+
+            if (areaF <= expArea * MAX_SINGLE_RATIO) {
+                // একটি গুটি: গোলাকৃতি যাচাই
+                if (aspect in 0.7f..1.43f && fill >= 0.6f && insideBoard(centroid)) {
+                    val r = (sqrt(areaF / PI.toFloat()) * avgScale)
+                        .coerceIn(fixedRadius * 0.7f, fixedRadius * 1.3f)
+                    found.add(Piece(centroid, r, type))
+                }
+            } else if (fill >= 0.35f) {
+                // লেগে থাকা একাধিক গুটি
+                val k = (areaF / expArea).roundToInt().coerceIn(2, 8)
+                for (c in splitCluster(area, k)) {
+                    if (c.count < expArea * 0.3f) continue
+                    val p = Pt(sx(c.x), sy(c.y))
+                    if (nearPocket(p) || !insideBoard(p)) continue
+                    found.add(Piece(p, fixedRadius, type))
                 }
             }
         }
 
-        if (maxX <= minX || maxY <= minY) return null
-
-        val bounds = BoardBounds(
-            minX.toFloat(), minY.toFloat(),
-            maxX.toFloat(), maxY.toFloat()
-        )
-
-        val ratio = bounds.width / bounds.height
-        return bounds.takeIf { ratio in 0.65f..1.45f }
-    }
-
-    fun detectPieces(
-        bitmap: Bitmap,
-        board: BoardBounds
-    ): List<Piece> {
-        if (!board.isValid()) return emptyList()
-
-        val left = board.left.toInt().coerceIn(0, bitmap.width - 1)
-        val top = board.top.toInt().coerceIn(0, bitmap.height - 1)
-        val right = board.right.toInt().coerceIn(left + 1, bitmap.width)
-        val bottom = board.bottom.toInt().coerceIn(top + 1, bitmap.height)
-
-        val step = maxOf(1, minOf(right - left, bottom - top) / 250)
-        val radius = minOf(board.width, board.height) * 0.012f
-        val candidates = mutableListOf<Piece>()
-
-        for (y in top until bottom step step) {
-            for (x in left until right step step) {
-                val c = bitmap.getPixel(x, y)
-                val type = classifyColor(
-                    Color.red(c), Color.green(c), Color.blue(c)
-                ) ?: continue
-
-                candidates.add(
-                    Piece(PointF(x.toFloat(), y.toFloat()), radius, type, 0.45f)
-                )
-            }
-        }
-
-        val result = mutableListOf<Piece>()
-        for (candidate in candidates) {
-            val nearby = result.indexOfFirst {
-                it.type == candidate.type &&
-                    distance(it.center, candidate.center) < radius * 2.5f
-            }
-
-            if (nearby < 0) {
-                result.add(candidate)
-            }
-        }
-
-        return result
-    }
-
-    private fun classifyColor(r: Int, g: Int, b: Int): PieceType? {
-        if (r > 145 && r > g * 1.35 && r > b * 1.25) {
-            return PieceType.RED_COIN
-        }
-
-        if (r < 65 && g < 65 && b < 65) {
-            return PieceType.DARK_COIN
-        }
-
-        if (r > 205 && g > 195 && b > 175) {
-            return PieceType.LIGHT_COIN
-        }
-
-        return null
-    }
-
-    fun calculateDirectShot(
-        striker: PointF,
-        target: PointF,
-        targetRadius: Float
-    ): ShotGuide {
-        val dx = target.x - striker.x
-        val dy = target.y - striker.y
-        val distance = hypot(dx, dy)
-
-        if (distance <= 0.001f || targetRadius < 0f) {
-            return ShotGuide(
-                striker, target, target, 0f, 0f, false
+        if (found.size > MAX_COINS) {
+            return AnalysisResult(
+                board, emptyList(),
+                "অনেক বেশি অচেনা বস্তু; বোর্ডের ফ্রেম মিলিয়ে নিন।", now
             )
         }
 
-        val ux = dx / distance
-        val uy = dy / distance
-        val contact = PointF(
-            target.x - ux * targetRadius,
-            target.y - uy * targetRadius
-        )
-
-        val angle = Math.toDegrees(
-            atan2(
-                (contact.y - striker.y).toDouble(),
-                (contact.x - striker.x).toDouble()
-            )
-        ).toFloat()
-
-        return ShotGuide(
-            striker, target, contact, angle,
-            hypot(contact.x - striker.x, contact.y - striker.y),
-            true
-        )
-    }
-
-    fun calculateBankShot(
-        striker: PointF,
-        target: PointF,
-        board: BoardBounds,
-        reflectFromVerticalWall: Boolean
-    ): ShotGuide {
-        if (!board.isValid()) {
-            return calculateDirectShot(striker, target, 0f)
-                .copy(valid = false)
-        }
-
-        val reflected = if (reflectFromVerticalWall) {
-            PointF(
-                if (target.x < (board.left + board.right) / 2f)
-                    2f * board.right - target.x
-                else
-                    2f * board.left - target.x,
-                target.y
-            )
+        val message = if (found.isEmpty()) {
+            "বোর্ড পাওয়া গেছে, কিন্তু গুটি শনাক্ত হয়নি।"
         } else {
-            PointF(
-                target.x,
-                if (target.y < (board.top + board.bottom) / 2f)
-                    2f * board.bottom - target.y
-                else
-                    2f * board.top - target.y
-            )
+            "${found.size}টি গুটি শনাক্ত হয়েছে; ফলাফল যাচাই করুন।"
         }
 
-        val dx = reflected.x - striker.x
-        val dy = reflected.y - striker.y
+        return AnalysisResult(board, found, message, now)
+    }
 
-        return ShotGuide(
-            striker = striker,
-            target = target,
-            contactPoint = reflected,
-            angleDegrees = Math.toDegrees(
-                atan2(dy.toDouble(), dx.toDouble())
-            ).toFloat(),
-            distance = hypot(dx, dy),
-            valid = true
-        )
+    /** রঙ দেখে পিক্সেলের ধরন: গাঢ় / লাল / সাদা / কিছুই না। */
+    private fun classify(h: Float, s: Float, v: Float): Byte {
+        if (v < 0.22f) return DARK
+        if ((h <= 18f || h >= 342f) && s >= 0.55f && v >= 0.45f) return RED
+        if (s <= 0.16f && v >= 0.86f) return LIGHT
+        return NONE
     }
 
     /**
-     * Finds the first approximate board-edge bounce point
-     * for the guide view's illustrative bank-shot line.
+     * queue[0 until count]-এর পিক্সেল k-means দিয়ে k ভাগে ভাগ করে।
+     * শুরুর কেন্দ্র farthest-point পদ্ধতিতে বাছা হয়।
      */
-    fun calculateBankBounce(
-        striker: PointF,
-        target: PointF,
-        left: Float,
-        top: Float,
-        right: Float,
-        bottom: Float
-    ): PointF? {
-        if (right <= left || bottom <= top) return null
+    private fun splitCluster(count: Int, k: Int): List<Cluster> {
+        val xs = FloatArray(count)
+        val ys = FloatArray(count)
+        var mx = 0f
+        var my = 0f
 
-        val margin = (right - left) * 0.06f
-        val l = left + margin
-        val r = right - margin
-        val t = top + margin
-        val b = bottom - margin
+        for (i in 0 until count) {
+            val idx = queue[i]
+            xs[i] = (idx % GRID).toFloat()
+            ys[i] = (idx / GRID).toFloat()
+            mx += xs[i]
+            my += ys[i]
+        }
+        mx /= count
+        my /= count
 
-        val reflectedTargets = listOf(
-            PointF(2f * l - target.x, target.y),
-            PointF(2f * r - target.x, target.y),
-            PointF(target.x, 2f * t - target.y),
-            PointF(target.x, 2f * b - target.y)
-        )
+        val cx = FloatArray(k)
+        val cy = FloatArray(k)
 
-        for (reflected in reflectedTargets) {
-            val dx = reflected.x - striker.x
-            val dy = reflected.y - striker.y
-            if (hypot(dx, dy) < 1f) continue
-
-            val hits = mutableListOf<PointF>()
-
-            if (dx != 0f) {
-                val tx1 = (l - striker.x) / dx
-                val y1 = striker.y + tx1 * dy
-                if (tx1 > 0f && y1 in t..b) hits.add(PointF(l, y1))
-
-                val tx2 = (r - striker.x) / dx
-                val y2 = striker.y + tx2 * dy
-                if (tx2 > 0f && y2 in t..b) hits.add(PointF(r, y2))
+        var bestI = 0
+        var bestD = -1f
+        for (i in 0 until count) {
+            val dx = xs[i] - mx
+            val dy = ys[i] - my
+            val d = dx * dx + dy * dy
+            if (d > bestD) {
+                bestD = d
+                bestI = i
             }
+        }
+        cx[0] = xs[bestI]
+        cy[0] = ys[bestI]
 
-            if (dy != 0f) {
-                val ty1 = (t - striker.y) / dy
-                val x1 = striker.x + ty1 * dx
-                if (ty1 > 0f && x1 in l..r) hits.add(PointF(x1, t))
-
-                val ty2 = (b - striker.y) / dy
-                val x2 = striker.x + ty2 * dx
-                if (ty2 > 0f && x2 in l..r) hits.add(PointF(x2, b))
+        for (c in 1 until k) {
+            bestI = 0
+            bestD = -1f
+            for (i in 0 until count) {
+                var minD = Float.MAX_VALUE
+                for (j in 0 until c) {
+                    val dx = xs[i] - cx[j]
+                    val dy = ys[i] - cy[j]
+                    val d = dx * dx + dy * dy
+                    if (d < minD) minD = d
+                }
+                if (minD > bestD) {
+                    bestD = minD
+                    bestI = i
+                }
             }
-
-            val first = hits.minByOrNull {
-                distance(striker, it)
-            }
-            if (first != null) return first
+            cx[c] = xs[bestI]
+            cy[c] = ys[bestI]
         }
 
-        return null
-    }
+        val sumX = FloatArray(k)
+        val sumY = FloatArray(k)
+        val num = IntArray(k)
 
-    private fun distance(a: PointF, b: PointF): Float =
-        hypot(a.x - b.x, a.y - b.y)
+        for (iter in 0 until 8) {
+            sumX.fill(0f)
+            sumY.fill(0f)
+            num.fill(0)
+
+            for (i in 0 until count) {
+                var nearest = 0
+                var nearestD = Float.MAX_VALUE
+                for (j in 0 until k) {
+                    val dx = xs[i] - cx[j]
+                    val dy = ys[i] - cy[j]
+                    val d = dx * dx + dy * dy
+                    if (d < nearestD) {
+                        nearestD = d
+                        nearest = j
+                    }
+                }
+                sumX[nearest] += xs[i]
+                sumY[nearest] += ys[i]
+                num[nearest]++
+            }
+
+            for (j in 0 until k) {
+                if (num[j] > 0) {
+                    cx[j] = sumX[j] / num[j]
+                    cy[j] = sumY[j] / num[j]
+                }
+            }
+        }
+
+        val out = ArrayList<Cluster>()
+        for (j in 0 until k) {
+            if (num[j] > 0) out.add(Cluster(cx[j], cy[j], num[j]))
+        }
+        return out
+    }
 }
