@@ -4,7 +4,8 @@
  * Status: নতুন ফাইল
  *
  * কাজ:
- * - বোর্ডের মাপ (গুটি, স্ট্রাইকার, পকেট) আসল ক্যারম বোর্ডের অনুপাতে ধরা
+ * - বোর্ডের মাপ (গুটি, স্ট্রাইকার, পকেট) Carrom Pool-এর স্ক্রিনশট মেপে পাওয়া অনুপাতে ধরা
+ * - ৪ পকেটের কেন্দ্র থেকে বোর্ড তৈরি (Board.fromPocketCenters)
  * - ৪টি পকেটের অবস্থান বের করা
  * - Ghost-ball পদ্ধতিতে Direct Shot হিসাব করা
  * - এক দেয়ালে ঠোকর (Bank Shot) হিসাব করা
@@ -21,6 +22,7 @@ import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /** ২D বিন্দু / ভেক্টর। */
 data class Pt(val x: Float, val y: Float) {
@@ -40,16 +42,34 @@ data class Pt(val x: Float, val y: Float) {
 
 /**
  * বোর্ডের খেলার জায়গা (বর্গাকার)।
- * অনুপাত: খেলার জায়গা ৭৪ সেমি, গুটি ৩.১৮ সেমি, স্ট্রাইকার ৪.১৩ সেমি,
- * পকেট ৪.৪৫ সেমি (ব্যাস)।
+ * অনুপাতগুলো Carrom Pool-এর স্ক্রিনশট মেপে বের করা (side = খেলার জায়গার প্রস্থ)।
  */
 data class Board(val left: Float, val top: Float, val side: Float) {
 
     companion object {
-        const val COIN_RADIUS_RATIO = 0.0215f
-        const val STRIKER_RADIUS_RATIO = 0.0279f
-        const val POCKET_RADIUS_RATIO = 0.0301f
+        const val COIN_RADIUS_RATIO = 0.027f
+        const val STRIKER_RADIUS_RATIO = 0.038f
+        const val POCKET_RADIUS_RATIO = 0.05f
+
+        /** পকেটের কেন্দ্র বোর্ডের কিনারা থেকে side-এর এই অনুপাতে ভেতরে। */
+        const val POCKET_INSET_RATIO = 0.054f
         const val MIN_SIDE = 120f
+
+        /** ৪ পকেটের কেন্দ্র (স্ক্রিন পিক্সেল) থেকে বোর্ড তৈরি। */
+        fun fromPocketCenters(
+            left: Float,
+            top: Float,
+            right: Float,
+            bottom: Float
+        ): Board {
+            val spacing = ((right - left) + (bottom - top)) / 2f
+            val side = spacing / (1f - 2f * POCKET_INSET_RATIO)
+            return Board(
+                left - POCKET_INSET_RATIO * side,
+                top - POCKET_INSET_RATIO * side,
+                side
+            )
+        }
     }
 
     val right: Float get() = left + side
@@ -60,8 +80,8 @@ data class Board(val left: Float, val top: Float, val side: Float) {
     val strikerRadius: Float get() = side * STRIKER_RADIUS_RATIO
     val pocketRadius: Float get() = side * POCKET_RADIUS_RATIO
 
-    /** পকেটের কেন্দ্র দুই দেয়াল থেকে পকেট-ব্যাসার্ধ দূরে। */
-    val pocketInset: Float get() = pocketRadius
+    /** পকেটের কেন্দ্র দুই দেয়াল থেকে এতটা ভেতরে। */
+    val pocketInset: Float get() = side * POCKET_INSET_RATIO
 
     fun isValid(): Boolean = side >= MIN_SIDE
 
@@ -157,6 +177,16 @@ object CarromGeometry {
         if (len < 1e-3f) return null
         val u = toPocket * (1f / len)
         return target - u * (board.coinRadius + board.strikerRadius)
+    }
+
+    /**
+     * আনুমানিক পাওয়ার (%): স্ট্রাইকারের পথ + গুটির পকেট-পথ যত লম্বা, তত বেশি।
+     * গেমের ভেতরের ঘর্ষণ জানা নেই, তাই এটি শুধু দিকনির্দেশক অনুমান; ২৫–১০০ এর মধ্যে।
+     */
+    fun estimatePowerPercent(shot: Shot, board: Board): Int {
+        val travel = shot.strikerPathLength + 1.6f * shot.targetPathLength
+        val p = 30f + 70f * (travel / (2.2f * board.side))
+        return p.coerceIn(25f, 100f).roundToInt()
     }
 
     /** দিক-ভেক্টর d এর কোণ: ওপর = 0°, ঘড়ির কাঁটার দিকে, ০..৩৬০। */
