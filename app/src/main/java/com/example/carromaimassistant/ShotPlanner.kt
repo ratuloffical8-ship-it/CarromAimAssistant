@@ -5,7 +5,8 @@
  *
  * কাজ:
  * - শনাক্ত করা গুটি, স্ট্রাইকারের অবস্থান ও ৪টি পকেট নিয়ে সব সম্ভাব্য শট হিসাব করা
- * - টার্গেট ফিল্টার (সব / সাদা / কালো) ও Queen অপশন প্রয়োগ করা
+ * - টার্গেট ফিল্টার (অটো / সব / সাদা / কালো) ও Queen অপশন প্রয়োগ করা
+ * - AUTO হলে HUD থেকে শনাক্ত করা আমার গুটির রঙ ব্যবহার করা
  * - স্কোর অনুযায়ী সেরা Direct এবং Bank শট সাজিয়ে দেওয়া
  */
 
@@ -32,10 +33,13 @@ object ShotPlanner {
         striker: Pt,
         coins: List<CarromBoardAnalyzer.Piece>,
         filter: TargetFilter,
+        myColor: CarromBoardAnalyzer.PieceType?,
         includeQueen: Boolean,
         includeBank: Boolean
     ): ShotPlan {
         if (!board.isValid() || coins.isEmpty()) return ShotPlan.EMPTY
+
+        val effective = effectiveFilter(filter, myColor)
 
         val pockets = CarromGeometry.pockets(board)
         val centers = coins.map { it.center }
@@ -45,7 +49,7 @@ object ShotPlanner {
 
         for (i in coins.indices) {
             val coin = coins[i]
-            if (!isWanted(coin.type, filter, includeQueen)) continue
+            if (!isWanted(coin.type, effective, includeQueen)) continue
 
             // টার্গেট বাদে বাকি সব গুটি বাধা হিসেবে ধরা হয়
             val others = ArrayList<Pt>(centers.size)
@@ -74,6 +78,20 @@ object ShotPlanner {
         )
     }
 
+    /** AUTO হলে শনাক্ত করা নিজের রঙ; না বুঝলে সব গুটি। */
+    fun effectiveFilter(
+        filter: TargetFilter,
+        myColor: CarromBoardAnalyzer.PieceType?
+    ): TargetFilter {
+        if (filter != TargetFilter.AUTO) return filter
+
+        return when (myColor) {
+            CarromBoardAnalyzer.PieceType.DARK_COIN -> TargetFilter.DARK
+            CarromBoardAnalyzer.PieceType.LIGHT_COIN -> TargetFilter.LIGHT
+            else -> TargetFilter.ALL
+        }
+    }
+
     fun isWanted(
         type: CarromBoardAnalyzer.PieceType,
         filter: TargetFilter,
@@ -81,8 +99,10 @@ object ShotPlanner {
     ): Boolean = when (type) {
         CarromBoardAnalyzer.PieceType.RED_COIN -> includeQueen
         CarromBoardAnalyzer.PieceType.LIGHT_COIN ->
-            filter == TargetFilter.ALL || filter == TargetFilter.LIGHT
+            filter == TargetFilter.ALL || filter == TargetFilter.LIGHT ||
+                filter == TargetFilter.AUTO
         CarromBoardAnalyzer.PieceType.DARK_COIN ->
-            filter == TargetFilter.ALL || filter == TargetFilter.DARK
+            filter == TargetFilter.ALL || filter == TargetFilter.DARK ||
+                filter == TargetFilter.AUTO
     }
 }
