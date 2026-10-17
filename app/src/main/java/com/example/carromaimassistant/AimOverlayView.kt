@@ -1,19 +1,21 @@
 /*
  * File: AimOverlayView.kt
  * Path: app/src/main/java/com/example/carromaimassistant/AimOverlayView.kt
- * Status: নতুন ফাইল
+ * Status: আপডেট
  *
  * কাজ:
  * - গেমের বোর্ডের ওপর পুরো স্ক্রিন জুড়ে স্বচ্ছ overlay হিসেবে aim guide আঁকা
- * - সেরা Direct shot: striker → ghost ball → গুটি → পকেট
- * - সেরা Bank shot: striker → দেয়াল → ghost ball (ড্যাশ লাইন)
- * - Aim angle, Cut angle ও আনুমানিক Power % লেখা দেখানো
- * - Detection মোডে বোর্ড, পকেট, শনাক্ত গুটি ও striker-এর বৃত্ত দেখানো
+ * - প্রতিটি টার্গেট গুটির জন্য হালকা সবুজ লাইন: কোন পকেটে যাবে + হলুদ বিন্দু: গুটির কোথায় মারতে হবে
+ * - কমলা: striker কোথায় বসাতে হবে (বৃত্ত) ও সেখান থেকে সেরা শটের লাইন
+ * - নীল (cyan): বর্তমান striker যেখানে আছে সেখান থেকে সেরা শট
+ * - বেগুনি ড্যাশ: Bank shot
+ * - Aim angle, Cut angle ও আনুমানিক Power % লেখা
+ * - Detection মোডে বোর্ড, পকেট, শনাক্ত গুটি ও striker-এর বৃত্ত
  *
  * নোট:
- * - সব তথ্য CarromAnalysisStore-এর সর্বশেষ ফলাফল থেকে আসে (সবকিছু অটো শনাক্ত)।
- * - ফলাফল বদলালে তবেই আবার আঁকা হয়, যাতে overlay নিজের ক্যাপচারে বারবার
- *   নতুন ফ্রেম তৈরি না করে।
+ * - আঁকা লাইন ক্যাপচারে ঢুকে শনাক্তকরণ নষ্ট না করতে: তীর পকেটের কিনারায় থামে
+ *   (পকেটের কালো অংশ ঢাকে না), আর Detection-এর বৃত্ত গুটির কিনারার বাইরে থাকে।
+ * - ফলাফল বদলালে তবেই আবার আঁকা হয়।
  * - window অবশ্যই (0,0) তে পুরো স্ক্রিন মাপে বসাতে হবে।
  */
 
@@ -46,6 +48,7 @@ class AimOverlayView(context: Context) : View(context) {
     private val green = Color.rgb(0, 230, 118)
     private val yellow = Color.rgb(255, 235, 59)
     private val purple = Color.rgb(213, 0, 249)
+    private val orange = Color.rgb(255, 152, 0)
     private val frameBlue = Color.rgb(64, 196, 255)
 
     /** মূল থ্রেডে ডাকতে হবে: সর্বশেষ ফলাফল থেকে শট হিসাব করে দরকার হলে আবার আঁকে। */
@@ -58,7 +61,7 @@ class AimOverlayView(context: Context) : View(context) {
         val newCoins = result?.coins ?: emptyList()
         val myColor = result?.myColor
 
-        val newPlan = if (newBoard != null && newStriker != null) {
+        val newPlan = if (newBoard != null) {
             ShotPlanner.plan(
                 board = newBoard,
                 striker = newStriker,
@@ -79,7 +82,8 @@ class AimOverlayView(context: Context) : View(context) {
         val key = listOf(
             newBoard, newStriker, newCoins, newPlan, newStatus, newTarget,
             AssistantState.showAim, AssistantState.showAngle,
-            AssistantState.showBank, AssistantState.showDebug
+            AssistantState.showBank, AssistantState.showDebug,
+            AssistantState.showCoinGuides
         )
         if (key == lastKey) return
         lastKey = key
@@ -104,8 +108,15 @@ class AimOverlayView(context: Context) : View(context) {
 
         if (AssistantState.showDebug) drawDebug(canvas, b)
 
+        if (AssistantState.showCoinGuides) {
+            for (g in plan.guides) drawGuide(canvas, g, b)
+        }
+
         if (AssistantState.showAim) {
-            // বিকল্প শট হালকা, সেরা শট সবার ওপরে
+            val rec = recommendedToShow()
+            if (rec != null) drawRecommended(canvas, rec, b)
+
+            // বর্তমান striker থেকে: বিকল্প হালকা, সেরা শট সবার ওপরে
             for (i in plan.direct.indices.reversed()) {
                 drawDirect(canvas, plan.direct[i], b, i == 0)
             }
@@ -118,6 +129,13 @@ class AimOverlayView(context: Context) : View(context) {
         drawInfo(canvas, b)
     }
 
+    /** বর্তমান striker-এর শট প্রায় সমান ভালো হলে আলাদা পরামর্শ দেখানো হয় না। */
+    private fun recommendedToShow(): Shot? {
+        val rec = plan.bestRecommended ?: return null
+        val cur = plan.bestDirect ?: return rec
+        return if (rec.score < cur.score - 3f) rec else null
+    }
+
     private fun drawDebug(canvas: Canvas, b: Board) {
         paint.pathEffect = null
         paint.style = Paint.Style.STROKE
@@ -126,21 +144,77 @@ class AimOverlayView(context: Context) : View(context) {
 
         canvas.drawRect(b.left, b.top, b.right, b.bottom, paint)
 
+        // পকেট-বৃত্ত পকেটের কিনারার বাইরে, যাতে কালো অংশ ঢাকা না পড়ে
         for (p in CarromGeometry.pockets(b)) {
-            canvas.drawCircle(p.x, p.y, b.pocketRadius, paint)
+            canvas.drawCircle(p.x, p.y, b.pocketRadius * 1.25f, paint)
         }
 
         paint.strokeWidth = dp(1.5f)
         paint.color = yellow
         for (coin in coins) {
-            canvas.drawCircle(coin.center.x, coin.center.y, coin.radius, paint)
+            canvas.drawCircle(coin.center.x, coin.center.y, coin.radius * 1.4f, paint)
         }
 
         val s = striker
         if (s != null) {
             paint.color = green
-            canvas.drawCircle(s.x, s.y, b.strikerRadius, paint)
+            canvas.drawCircle(s.x, s.y, b.strikerRadius * 1.3f, paint)
         }
+    }
+
+    /** তীরের মাথা পকেটের কিনারায় থামে, কেন্দ্রে নয়। */
+    private fun rimPoint(from: Pt, pocket: Pt, board: Board): Pt {
+        val u = (pocket - from).normalized()
+        return pocket - u * (board.pocketRadius * 1.1f)
+    }
+
+    private fun drawGuide(canvas: Canvas, g: CoinGuide, board: Board) {
+        val end = rimPoint(g.target, g.pocket, board)
+
+        paint.pathEffect = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(2f)
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = withAlpha(green, 130)
+        canvas.drawLine(g.target.x, g.target.y, end.x, end.y, paint)
+        drawArrowHead(canvas, g.target, end, dp(9f))
+
+        // গুটির যে বিন্দুতে মারতে হবে
+        paint.style = Paint.Style.FILL
+        paint.color = withAlpha(yellow, 230)
+        canvas.drawCircle(g.hit.x, g.hit.y, dp(3.5f), paint)
+    }
+
+    private fun drawRecommended(canvas: Canvas, shot: Shot, board: Board) {
+        paint.pathEffect = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(3f)
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = orange
+
+        // striker বসানোর জায়গা
+        canvas.drawCircle(shot.striker.x, shot.striker.y, board.strikerRadius, paint)
+        canvas.drawLine(
+            shot.striker.x - dp(6f), shot.striker.y,
+            shot.striker.x + dp(6f), shot.striker.y, paint
+        )
+        canvas.drawLine(
+            shot.striker.x, shot.striker.y - dp(6f),
+            shot.striker.x, shot.striker.y + dp(6f), paint
+        )
+
+        // সেখান থেকে ghost ball পর্যন্ত
+        canvas.drawLine(
+            shot.striker.x, shot.striker.y,
+            shot.ghost.x, shot.ghost.y, paint
+        )
+        canvas.drawCircle(shot.ghost.x, shot.ghost.y, board.strikerRadius, paint)
+
+        // গুটি থেকে পকেট
+        val end = rimPoint(shot.target, shot.pocket, board)
+        paint.color = green
+        canvas.drawLine(shot.target.x, shot.target.y, end.x, end.y, paint)
+        drawArrowHead(canvas, shot.target, end, dp(12f))
     }
 
     private fun drawDirect(
@@ -166,18 +240,16 @@ class AimOverlayView(context: Context) : View(context) {
         canvas.drawCircle(shot.ghost.x, shot.ghost.y, board.strikerRadius, paint)
 
         // গুটির পথ (পকেটের দিকে)
+        val end = rimPoint(shot.target, shot.pocket, board)
         paint.color = withAlpha(green, alpha)
-        canvas.drawLine(
-            shot.target.x, shot.target.y,
-            shot.pocket.x, shot.pocket.y, paint
-        )
-        drawArrowHead(canvas, shot.target, shot.pocket, dp(12f))
+        canvas.drawLine(shot.target.x, shot.target.y, end.x, end.y, paint)
+        drawArrowHead(canvas, shot.target, end, dp(12f))
 
         // টার্গেট গুটির বৃত্ত
         paint.color = withAlpha(yellow, alpha)
         canvas.drawCircle(
             shot.target.x, shot.target.y,
-            board.coinRadius * 1.25f, paint
+            board.coinRadius * 1.4f, paint
         )
     }
 
@@ -200,12 +272,10 @@ class AimOverlayView(context: Context) : View(context) {
         paint.pathEffect = null
         canvas.drawCircle(shot.ghost.x, shot.ghost.y, board.strikerRadius, paint)
 
+        val end = rimPoint(shot.target, shot.pocket, board)
         paint.color = green
-        canvas.drawLine(
-            shot.target.x, shot.target.y,
-            shot.pocket.x, shot.pocket.y, paint
-        )
-        drawArrowHead(canvas, shot.target, shot.pocket, dp(12f))
+        canvas.drawLine(shot.target.x, shot.target.y, end.x, end.y, paint)
+        drawArrowHead(canvas, shot.target, end, dp(12f))
 
         paint.style = Paint.Style.FILL
         paint.color = purple
@@ -228,11 +298,20 @@ class AimOverlayView(context: Context) : View(context) {
 
         val direct = plan.bestDirect
         val bank = plan.bestBank
+        val rec = recommendedToShow()
 
         if (b != null && AssistantState.showAngle) {
+            if (AssistantState.showAim && rec != null) {
+                lines.add(
+                    "কমলা জায়গায় striker বসান → Aim: ${fmt(rec.aimAngleDeg)}°" +
+                        "   Cut: ${fmt(rec.cutAngleDeg)}°" +
+                        "   Power ~${CarromGeometry.estimatePowerPercent(rec, b)}%"
+                )
+            }
             if (AssistantState.showAim && direct != null) {
                 lines.add(
-                    "Aim: ${fmt(direct.aimAngleDeg)}°   Cut: ${fmt(direct.cutAngleDeg)}°" +
+                    "এখান থেকে → Aim: ${fmt(direct.aimAngleDeg)}°" +
+                        "   Cut: ${fmt(direct.cutAngleDeg)}°" +
                         "   Power ~${CarromGeometry.estimatePowerPercent(direct, b)}%"
                 )
             }
@@ -244,14 +323,14 @@ class AimOverlayView(context: Context) : View(context) {
             }
         }
 
-        val hasShot = (AssistantState.showAim && direct != null) ||
+        val hasShot = (AssistantState.showAim && (direct != null || rec != null)) ||
             (AssistantState.showBank && bank != null)
 
         if (AssistantState.showDebug) {
             lines.add("$statusText  [$targetLabel]")
-        } else if (!hasShot && striker != null && b != null) {
+        } else if (!hasShot && b != null) {
             lines.add("পরিষ্কার শট পাওয়া যায়নি")
-        } else if (!hasShot && b == null) {
+        } else if (b == null) {
             lines.add(statusText)
         }
 
