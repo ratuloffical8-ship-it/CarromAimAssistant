@@ -12,7 +12,9 @@
  *
  * নোট:
  * - আমাদের নিজের আঁকা পাতলা লাইন ক্যাপচারে ঢুকলে তা মুছে ফেলতে morphological closing ব্যবহার হয়।
- * - পকেট না পেলে (ফাউল ব্যানার ইত্যাদি) সর্বশেষ বোর্ড অল্প সময় ধরে রাখা হয়।
+ * - বোর্ড একবার পেলে ধরে রাখা হয় (২টি পকেট কালো থাকলেই বহাল); গুটি ও striker
+ *   কয়েক ফ্রেম মনে রাখা হয়, তাই একটি খারাপ ফ্রেমে লাইন হারায় না।
+ * - লাল রঙ শুধু আসল Queen (গাঢ় লাল); বোর্ডের কমলা সাজানো বৃত্ত গুটি ধরা হয় না।
  * - সব ফলাফল স্ক্রিন পিক্সেলে।
  */
 
@@ -76,6 +78,9 @@ class CarromBoardAnalyzer {
 
     private class GPiece(val x: Float, val y: Float, val type: PieceType)
 
+    /** একটি গুটির অবস্থান যা কয়েকটি ফ্রেম ধরে মনে রাখা হয়। */
+    private class Track(var x: Float, var y: Float, val type: PieceType, var miss: Int)
+
     companion object {
         private const val GRID_W = 360
 
@@ -92,7 +97,10 @@ class CarromBoardAnalyzer {
         private const val MAX_PEAKS = 9
 
         private const val CLOSE_RADIUS = 3
-        private const val BOARD_HOLD_MS = 4000L
+        private const val BOARD_HOLD_MS = 1500L
+        private const val STRIKER_HOLD_MS = 30000L
+        private const val MISS_LIMIT = 3
+        private const val MAX_DEGRADED = 12
 
         private const val CHAMFER_A = 0.955f
         private const val CHAMFER_B = 1.3693f
@@ -121,6 +129,13 @@ class CarromBoardAnalyzer {
     private var lastPocketsAt = 0L
     private var lastMyColor: PieceType? = null
 
+    private val tracks = ArrayList<Track>()
+    private var degradedStreak = 0
+    private var strikerElsewhere = false
+    private var heldStriker: FloatArray? = null
+    private var heldStrikerAt = 0L
+    private var strikerSnapshot = FloatArray(0)
+
     fun analyze(bitmap: Bitmap, screenW: Int, screenH: Int): AnalysisResult {
         val now = System.currentTimeMillis()
 
@@ -137,15 +152,20 @@ class CarromBoardAnalyzer {
         ensureBuffers(w, h, sw)
         buildMasks(bitmap, sw, sh, w, h)
 
+        // বোর্ড একবার পেলে ধরে রাখা হয়; ২টি পকেট এখনো কালো দেখালে বোর্ড বহাল
         var pk = findPockets(w, h)
+        val held = lastPockets
         if (pk != null) {
+            if (held == null) resetTracking()
             lastPockets = pk
             lastPocketsAt = now
-        } else {
-            val held = lastPockets
-            if (held != null && now - lastPocketsAt <= BOARD_HOLD_MS) {
+        } else if (held != null) {
+            val stillDark = pocketsStillDark(held, w, h)
+            if (stillDark || now - lastPocketsAt <= BOARD_HOLD_MS) {
                 pk = held
+                if (stillDark) lastPocketsAt = now
             } else {
+                resetTracking()
                 lastPockets = null
             }
         }
@@ -169,8 +189,13 @@ class CarromBoardAnalyzer {
 
         detectPieces(pk, w, h)
 
-        val coins = ArrayList<Piece>(foundG.size)
-        for (g in foundG) {
+        val sideG = pk.d / (1f - 2f * Board.POCKET_INSET_RATIO)
+        val coinRg = COIN_MASK_RATIO * sideG
+        val stable = updateTracks(coinRg)
+        val sg = resolveStriker(now, coinRg)
+
+        val coins = ArrayList<Piece>(stable.size)
+        for (g in stable) {
             coins.add(
                 Piece(
                     Pt((g.x + 0.5f) * scaleX, (g.y + 0.5f) * scaleY),
@@ -180,7 +205,6 @@ class CarromBoardAnalyzer {
             )
         }
 
-        val sg = strikerG
         val striker = if (sg != null) {
             Pt((sg[0] + 0.5f) * scaleX, (sg[1] + 0.5f) * scaleY)
         } else {
@@ -197,6 +221,148 @@ class CarromBoardAnalyzer {
         }
 
         return AnalysisResult(board, coins, striker, lastMyColor, message, now)
+    }
+
+    // ---------------------------------------------------------------
+    // স্থিরতা: বোর্ড, গুটি ও striker কয়েক ফ্রেম ধরে মনে রাখা
+    // ---------------------------------------------------------------
+
+    private fun resetTracking() {
+        tracks.clear()
+        degradedStreak = 0
+        heldStriker = null
+    }
+
+    /** ৪ পকেটের মধ্যে অন্তত ২টির কেন্দ্র এখনো কালো আছে কিনা। */
+    private fun pocketsStillDark(pk: Pockets, w: Int, h: Int): Boolean {
+        val xs = floatArrayOf(pk.left, pk.right, pk.left, pk.right)
+        val ys = floatArrayOf(pk.top, pk.top, pk.bottom, pk.bottom)
+        var count = 0
+
+        for (i in 0 until 4) {
+            val cx = xs[i].roundToInt()
+            val cy = ys[i].roundToInt()
+            var dark = false
+
+            for (dy in -1..1) {
+                for (dx in -1..1) {
+                    val x = cx + dx
+                    val y = cy + dy
+                    if (x in 0 until w && y in 0 until h &&
+                        maskDark[y * w + x] != OFF
+                    ) {
+                        dark = true
+                    }
+                }
+            }
+            if (dark) count++
+        }
+        return count >= 2
+    }
+
+    /**
+     * নতুন শনাক্ত গুটিগুলোকে আগের গুটির সাথে মেলায়। কোনো ফ্রেমে অর্ধেকের বেশি গুটি
+     * হারালে (ব্যানার, ঝলকানি ইত্যাদি) সেটাকে ত্রুটিপূর্ণ ফ্রেম ধরে পুরোনো গুটি রাখে।
+     */
+    private fun updateTracks(coinRg: Float): List<GPiece> {
+        val degraded = tracks.size >= 6 &&
+            foundG.size * 2 < tracks.size &&
+            degradedStreak < MAX_DEGRADED
+        degradedStreak = if (degraded) degradedStreak + 1 else 0
+
+        val used = BooleanArray(foundG.size)
+        val matchDist = coinRg * 0.9f
+
+        for (t in tracks) {
+            var best = -1
+            var bestDist = matchDist
+
+            for (i in foundG.indices) {
+                if (used[i]) continue
+                val g = foundG[i]
+                if (g.type != t.type) continue
+                val dd = hypot(g.x - t.x, g.y - t.y)
+                if (dd < bestDist) {
+                    bestDist = dd
+                    best = i
+                }
+            }
+
+            if (best >= 0) {
+                used[best] = true
+                t.x = foundG[best].x
+                t.y = foundG[best].y
+                t.miss = 0
+            } else if (!degraded) {
+                t.miss++
+            }
+        }
+
+        for (i in foundG.indices) {
+            if (!used[i]) {
+                tracks.add(Track(foundG[i].x, foundG[i].y, foundG[i].type, 0))
+            }
+        }
+
+        tracks.removeAll { it.miss >= MISS_LIMIT }
+
+        val out = ArrayList<GPiece>(tracks.size)
+        for (t in tracks) out.add(GPiece(t.x, t.y, t.type))
+        return out
+    }
+
+    /**
+     * striker দেখা গেলে সেটাই; aim করার সময় আঙুল/তীর ঢেকে দিলে শেষ জানা অবস্থান
+     * ধরে রাখে। গুটি নড়লে বা অন্য জায়গায় striker দেখা গেলে ছেড়ে দেয়।
+     */
+    private fun resolveStriker(now: Long, coinRg: Float): FloatArray? {
+        val seen = strikerG
+        if (seen != null) {
+            heldStriker = seen
+            heldStrikerAt = now
+
+            val snap = ArrayList<Float>()
+            for (t in tracks) {
+                if (t.miss == 0) {
+                    snap.add(t.x)
+                    snap.add(t.y)
+                }
+            }
+            strikerSnapshot = snap.toFloatArray()
+            return seen
+        }
+
+        val held = heldStriker ?: return null
+
+        if (strikerElsewhere ||
+            now - heldStrikerAt > STRIKER_HOLD_MS ||
+            coinsMovedSinceSnapshot(coinRg) >= 2
+        ) {
+            heldStriker = null
+            return null
+        }
+        return held
+    }
+
+    private fun coinsMovedSinceSnapshot(coinRg: Float): Int {
+        var moved = 0
+        val limit = coinRg * 1.2f
+
+        for (t in tracks) {
+            if (t.miss != 0) continue
+
+            var matched = false
+            var i = 0
+            while (i + 1 < strikerSnapshot.size) {
+                if (hypot(t.x - strikerSnapshot[i], t.y - strikerSnapshot[i + 1]) < limit) {
+                    matched = true
+                    break
+                }
+                i += 2
+            }
+            if (!matched) moved++
+        }
+        return moved
     }
 
     // ---------------------------------------------------------------
@@ -253,7 +419,7 @@ class CarromBoardAnalyzer {
                 maskDark[i] = if (gy >= topSkip && v < 0.30f && s < 0.45f) ON else OFF
                 maskWhite[i] = if (s < 0.30f && v > 0.80f) ON else OFF
                 maskRed[i] =
-                    if ((hue <= 18f || hue >= 342f) && s >= 0.6f && v >= 0.45f) ON else OFF
+                    if ((hue <= 9f || hue >= 340f) && s >= 0.72f && v >= 0.5f) ON else OFF
             }
         }
     }
@@ -499,6 +665,7 @@ class CarromBoardAnalyzer {
     private fun detectPieces(pk: Pockets, w: Int, h: Int) {
         foundG.clear()
         strikerG = null
+        strikerElsewhere = false
 
         val d = pk.d
         val sideG = d / (1f - 2f * Board.POCKET_INSET_RATIO)
@@ -586,6 +753,9 @@ class CarromBoardAnalyzer {
                     if (cur == null || c.cy > cur[1]) {
                         strikerG = floatArrayOf(c.cx, c.cy)
                     }
+                } else {
+                    // বোর্ডের অন্য জায়গায় striker-সাইজ চাকতি: শট হয়ে গেছে বা প্রতিপক্ষের পালা
+                    strikerElsewhere = true
                 }
             } else if (type != PieceType.RED_COIN) {
                 // লেগে থাকা একাধিক গুটি
