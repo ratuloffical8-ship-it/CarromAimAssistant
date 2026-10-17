@@ -388,6 +388,11 @@ class FloatingBubbleService : Service() {
             AssistantState.notifyChanged()
         }
 
+        addSwitch(content, "প্রতিটি গুটির পকেট-লাইন", AssistantState.showCoinGuides) {
+            AssistantState.showCoinGuides = it
+            AssistantState.notifyChanged()
+        }
+
         addSwitch(content, "Angle ও Power", AssistantState.showAngle) {
             AssistantState.showAngle = it
             AssistantState.notifyChanged()
