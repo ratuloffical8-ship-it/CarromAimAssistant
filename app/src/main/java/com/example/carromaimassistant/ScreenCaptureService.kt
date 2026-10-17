@@ -6,7 +6,7 @@
  * কাজ:
  * 1. MediaProjection দিয়ে স্ক্রিন ক্যাপচার করা (আসল স্ক্রিন মাপে)
  * 2. startForeground সবসময় সবার আগে ডাকা (দ্বিতীয়বার Start চাপলেও ক্র্যাশ নেই)
- * 3. ফ্রেম প্রতি ~৪০০ms-এ একবার বিশ্লেষণ করা (ল্যাগ ও মেমরি কমাতে)
+ * 3. ফ্রেম প্রতি ~৪০০ms-এ একবার বিশ্লেষণ করা (বোর্ড, গুটি, striker নিজে শনাক্ত) (ল্যাগ ও মেমরি কমাতে)
  * 4. বিশ্লেষণের ফলাফল CarromAnalysisStore-এ জমা দেওয়া
  * 5. স্ক্রিন ঘুরলে ImageReader/VirtualDisplay নতুন মাপে সাজানো
  * 6. বন্ধ করার সময় একবারই cleanup ও একবারই broadcast
@@ -140,7 +140,6 @@ class ScreenCaptureService : Service() {
 
             startScreenCapture(projection)
 
-            AssistantState.ensureDefaults(this)
             sendBroadcast(
                 Intent(ACTION_CAPTURE_STARTED).setPackage(packageName)
             )
@@ -241,10 +240,9 @@ class ScreenCaptureService : Service() {
             if (now - lastAnalysisAt < ANALYSIS_INTERVAL_MS) return
             lastAnalysisAt = now
 
-            val board = AssistantState.board ?: return
             val bitmap = imageToBitmap(image) ?: return
 
-            val result = analyzer.analyze(bitmap, board)
+            val result = analyzer.analyze(bitmap, image.width, image.height)
             CarromAnalysisStore.updateResult(result)
 
         } catch (e: Exception) {
