@@ -4,13 +4,16 @@
  * Status: আপডেট
  *
  * কাজ:
- * 1. টেনে সরানো যায় এমন Floating bubble ("CA") দেখানো; ট্যাপ করলে control panel
+ * 1. টেনে সরানো যায় এমন Floating bubble দেখানো; ট্যাপ করলে control panel খোলে
+ *    (bubble-এ আপনার লোগো দেখায় যদি res/drawable বা res/mipmap-এ এই নামগুলোর
+ *    কোনো একটি ছবি থাকে: bubble_icon, floating_icon, ic_bubble, bubble,
+ *    bubble_logo, ic_floating, app_logo, logo; না থাকলে "CA" লেখা দেখায়)
  * 2. পুরো স্ক্রিনের স্বচ্ছ AimOverlayView (ট্যাচ-পাসথ্রু) যোগ করা
- * 3. ছোট টেনে-সরানো handle: Striker (S), বোর্ডের বাম-ওপর (TL) ও ডান-নিচ (BR)
- *    - TL টানলে পুরো বোর্ড ফ্রেম সরে, BR টানলে ফ্রেমের মাপ বদলায় (বর্গাকার থাকে)
- * 4. Aim / Angle / Bank / Queen / Target ফিল্টার / Calibrate নিয়ন্ত্রণ
- * 5. Screen capture বন্ধ হলে (broadcast) নিজেও বন্ধ হওয়া
- * 6. স্ক্রিন ঘুরলে overlay ও handle নতুন মাপে সাজানো
+ * 3. Aim / Angle / Bank / Queen / Target ফিল্টার / Detection দেখাও নিয়ন্ত্রণ
+ * 4. Screen capture বন্ধ হলে (broadcast) নিজেও বন্ধ হওয়া
+ * 5. স্ক্রিন ঘুরলে overlay নতুন মাপে সাজানো
+ *
+ * নোট: বোর্ড, গুটি ও striker এখন হাতে মেলাতে হয় না; সব অটোমেটিক শনাক্ত হয়।
  */
 
 package com.example.carromaimassistant
@@ -21,9 +24,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -35,6 +36,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -43,64 +45,18 @@ import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.min
 
-/** টেনে সরানোর ছোট বৃত্তাকার handle-এর চেহারা। */
-private class HandleView(
-    context: Context,
-    private val label: String,
-    private val color: Int
-) : View(context) {
-
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-
-        val d = resources.displayMetrics.density
-        val cx = width / 2f
-        val cy = height / 2f
-        val r = min(width, height) / 2f - 3f * d
-
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(40, Color.red(color), Color.green(color), Color.blue(color))
-        canvas.drawCircle(cx, cy, r, paint)
-
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2f * d
-        paint.color = color
-        canvas.drawCircle(cx, cy, r, paint)
-
-        paint.strokeWidth = 1f * d
-        canvas.drawLine(cx - r * 0.6f, cy, cx + r * 0.6f, cy, paint)
-        canvas.drawLine(cx, cy - r * 0.6f, cx, cy + r * 0.6f, paint)
-
-        paint.style = Paint.Style.FILL
-        paint.textSize = 11f * d
-        paint.textAlign = Paint.Align.CENTER
-        canvas.drawText(label, cx, cy - r * 0.55f, paint)
-    }
-}
-
 class FloatingBubbleService : Service() {
-
-    private class HandleWindow(
-        val view: View,
-        val params: WindowManager.LayoutParams
-    )
 
     private lateinit var windowManager: WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var initialized = false
     private var receiverRegistered = false
-    private var calibrating = false
 
     private var bubbleView: View? = null
     private var panelView: View? = null
     private var panelStatus: TextView? = null
     private var overlayView: AimOverlayView? = null
-    private var strikerHandle: HandleWindow? = null
-    private var topLeftHandle: HandleWindow? = null
-    private var bottomRightHandle: HandleWindow? = null
 
     private val refreshRunnable = Runnable { refreshOverlay() }
 
@@ -112,6 +68,11 @@ class FloatingBubbleService : Service() {
 
     private val windowType: Int
         get() = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+
+    private val bubbleIconNames = listOf(
+        "bubble_icon", "floating_icon", "ic_bubble", "bubble",
+        "bubble_logo", "ic_floating", "app_logo", "logo"
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -130,11 +91,8 @@ class FloatingBubbleService : Service() {
             return
         }
 
-        AssistantState.ensureDefaults(this)
-
         createOverlay()
         createBubble()
-        createStrikerHandle()
 
         AssistantState.onChanged = { scheduleRefresh() }
         CarromAnalysisStore.listener = { scheduleRefresh() }
@@ -222,7 +180,6 @@ class FloatingBubbleService : Service() {
 
         val size = ScreenUtil.realSize(this)
         val view = AimOverlayView(this)
-        view.showFrame = calibrating
 
         val params = newParams(size.first, size.second, false).apply {
             x = 0
@@ -261,171 +218,42 @@ class FloatingBubbleService : Service() {
     }
 
     // ---------------------------------------------------------------
-    // Handles (Striker / বোর্ডের কোণ)
-    // ---------------------------------------------------------------
-
-    private fun addHandle(
-        label: String,
-        color: Int,
-        cx: Float,
-        cy: Float,
-        onDrag: (Float, Float) -> Unit
-    ): HandleWindow? {
-        val size = dp(48)
-        val view = HandleView(this, label, color)
-
-        val params = newParams(size, size, true).apply {
-            x = (cx - size / 2f).toInt()
-            y = (cy - size / 2f).toInt()
-        }
-
-        view.setOnTouchListener(object : View.OnTouchListener {
-            private var downX = 0f
-            private var downY = 0f
-            private var startX = 0
-            private var startY = 0
-
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downX = event.rawX
-                        downY = event.rawY
-                        startX = params.x
-                        startY = params.y
-                    }
-
-                    MotionEvent.ACTION_MOVE -> {
-                        params.x = startX + (event.rawX - downX).toInt()
-                        params.y = startY + (event.rawY - downY).toInt()
-                        try {
-                            windowManager.updateViewLayout(v, params)
-                        } catch (e: Exception) {
-                            // view সরে গেছে
-                        }
-                        onDrag(
-                            params.x + size / 2f,
-                            params.y + size / 2f
-                        )
-                    }
-                }
-                return true
-            }
-        })
-
-        return try {
-            windowManager.addView(view, params)
-            HandleWindow(view, params)
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun removeHandle(handle: HandleWindow?) {
-        if (handle == null) return
-        try {
-            windowManager.removeView(handle.view)
-        } catch (e: Exception) {
-            // ইতিমধ্যে সরানো হয়ে গেছে
-        }
-    }
-
-    private fun moveHandle(handle: HandleWindow?, cx: Float, cy: Float) {
-        if (handle == null) return
-        handle.params.x = (cx - handle.params.width / 2f).toInt()
-        handle.params.y = (cy - handle.params.height / 2f).toInt()
-        try {
-            windowManager.updateViewLayout(handle.view, handle.params)
-        } catch (e: Exception) {
-            // view সরে গেছে
-        }
-    }
-
-    private fun createStrikerHandle() {
-        if (strikerHandle != null) return
-        val s = AssistantState.striker ?: return
-
-        strikerHandle = addHandle(
-            "S",
-            Color.rgb(255, 193, 7),
-            s.x,
-            s.y
-        ) { cx, cy ->
-            AssistantState.updateStriker(cx, cy)
-        }
-    }
-
-    private fun createBoardHandles() {
-        val b = AssistantState.board ?: return
-        val handleColor = Color.rgb(64, 196, 255)
-
-        if (topLeftHandle == null) {
-            topLeftHandle = addHandle("TL", handleColor, b.left, b.top) { cx, cy ->
-                val cur = AssistantState.board
-                if (cur != null) {
-                    AssistantState.updateBoard(cx, cy, cur.side)
-                    syncBoardHandles()
-                }
-            }
-        }
-
-        if (bottomRightHandle == null) {
-            bottomRightHandle = addHandle("BR", handleColor, b.right, b.bottom) { cx, cy ->
-                val cur = AssistantState.board
-                if (cur != null) {
-                    val side = (((cx - cur.left) + (cy - cur.top)) / 2f)
-                        .coerceAtLeast(Board.MIN_SIDE)
-                    AssistantState.updateBoard(cur.left, cur.top, side)
-                    syncBoardHandles()
-                }
-            }
-        }
-    }
-
-    private fun removeBoardHandles() {
-        removeHandle(topLeftHandle)
-        removeHandle(bottomRightHandle)
-        topLeftHandle = null
-        bottomRightHandle = null
-    }
-
-    /** বোর্ড বদলালে TL/BR handle-এর অবস্থান ফ্রেমের কোণে বসানো। */
-    private fun syncBoardHandles() {
-        val b = AssistantState.board ?: return
-        moveHandle(topLeftHandle, b.left, b.top)
-        moveHandle(bottomRightHandle, b.right, b.bottom)
-    }
-
-    private fun syncAllHandles() {
-        val s = AssistantState.striker
-        if (s != null) moveHandle(strikerHandle, s.x, s.y)
-        syncBoardHandles()
-    }
-
-    private fun setCalibrating(on: Boolean) {
-        calibrating = on
-        overlayView?.showFrame = on
-
-        if (on) {
-            createBoardHandles()
-        } else {
-            removeBoardHandles()
-        }
-    }
-
-    // ---------------------------------------------------------------
     // Bubble
     // ---------------------------------------------------------------
+
+    /** আপনার লোগো ছবির resource id; না পেলে 0। */
+    private fun findBubbleIcon(): Int {
+        for (name in bubbleIconNames) {
+            val inDrawable = resources.getIdentifier(name, "drawable", packageName)
+            if (inDrawable != 0) return inDrawable
+
+            val inMipmap = resources.getIdentifier(name, "mipmap", packageName)
+            if (inMipmap != 0) return inMipmap
+        }
+        return 0
+    }
 
     private fun createBubble() {
         if (bubbleView != null) return
 
-        val bubble = Button(this).apply {
-            text = "CA"
-            textSize = 14f
-            contentDescription = "Carrom Assistant"
-            setOnClickListener {
-                togglePanel()
+        val iconRes = findBubbleIcon()
+
+        val bubble: View = if (iconRes != 0) {
+            ImageView(this).apply {
+                setImageResource(iconRes)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "Carrom Assistant"
             }
+        } else {
+            Button(this).apply {
+                text = "CA"
+                textSize = 14f
+                contentDescription = "Carrom Assistant"
+            }
+        }
+
+        bubble.setOnClickListener {
+            togglePanel()
         }
 
         val params = newParams(dp(56), dp(56), true).apply {
@@ -560,7 +388,7 @@ class FloatingBubbleService : Service() {
             AssistantState.notifyChanged()
         }
 
-        addSwitch(content, "Angle", AssistantState.showAngle) {
+        addSwitch(content, "Angle ও Power", AssistantState.showAngle) {
             AssistantState.showAngle = it
             AssistantState.notifyChanged()
         }
@@ -575,19 +403,15 @@ class FloatingBubbleService : Service() {
             AssistantState.notifyChanged()
         }
 
-        addSwitch(content, "Calibrate (বোর্ড মিলান)", calibrating) {
-            setCalibrating(it)
+        addSwitch(content, "Detection দেখাও", AssistantState.showDebug) {
+            AssistantState.showDebug = it
+            AssistantState.notifyChanged()
         }
 
         addButton(content, "Target: ${AssistantState.targetFilter.label}") { button ->
             AssistantState.targetFilter = AssistantState.targetFilter.next()
             button.text = "Target: ${AssistantState.targetFilter.label}"
             AssistantState.notifyChanged()
-        }
-
-        addButton(content, "Reset Position") {
-            AssistantState.resetCalibration(this)
-            syncAllHandles()
         }
 
         addButton(content, "Stop Assistant") {
@@ -652,16 +476,7 @@ class FloatingBubbleService : Service() {
 
         closeControlPanel()
         removeOverlay()
-        removeHandle(strikerHandle)
-        strikerHandle = null
-        removeBoardHandles()
-
-        AssistantState.resetCalibration(this)
-
         createOverlay()
-        createStrikerHandle()
-        if (calibrating) createBoardHandles()
-
         scheduleRefresh()
     }
 
@@ -689,9 +504,6 @@ class FloatingBubbleService : Service() {
 
         closeControlPanel()
         removeOverlay()
-        removeHandle(strikerHandle)
-        strikerHandle = null
-        removeBoardHandles()
 
         bubbleView?.let {
             try {
