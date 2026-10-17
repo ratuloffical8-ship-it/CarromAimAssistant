@@ -35,6 +35,9 @@ object AssistantState {
     @Volatile var showBank: Boolean = false
     @Volatile var includeQueen: Boolean = true
 
+    /** প্রতিটি গুটি কোন পকেটে যাবে ও কোথায় মারতে হবে তার হালকা লাইন। */
+    @Volatile var showCoinGuides: Boolean = true
+
     /** শনাক্ত করা গুটি, পকেট ও striker চিহ্ন দেখানো (ডিবাগ)। */
     @Volatile var showDebug: Boolean = false
 
