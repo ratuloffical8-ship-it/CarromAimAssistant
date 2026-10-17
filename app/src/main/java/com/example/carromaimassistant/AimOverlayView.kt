@@ -4,16 +4,17 @@
  * Status: নতুন ফাইল
  *
  * কাজ:
- * - গেমের আসল বোর্ডের ওপর পুরো স্ক্রিন জুড়ে স্বচ্ছ overlay হিসেবে aim guide আঁকা
+ * - গেমের বোর্ডের ওপর পুরো স্ক্রিন জুড়ে স্বচ্ছ overlay হিসেবে aim guide আঁকা
  * - সেরা Direct shot: striker → ghost ball → গুটি → পকেট
  * - সেরা Bank shot: striker → দেয়াল → ghost ball (ড্যাশ লাইন)
- * - Aim angle ও Cut angle লেখা দেখানো
- * - Calibration মোডে বোর্ডের ফ্রেম, পকেট ও শনাক্ত গুটির বৃত্ত দেখানো
+ * - Aim angle, Cut angle ও আনুমানিক Power % লেখা দেখানো
+ * - Detection মোডে বোর্ড, পকেট, শনাক্ত গুটি ও striker-এর বৃত্ত দেখানো
  *
  * নোট:
- * - এই view-র সব অবস্থান স্ক্রিন পিক্সেলে; window অবশ্যই (0,0) তে পুরো স্ক্রিন মাপে বসাতে হবে।
- * - আঁকার রঙ ইচ্ছাকৃতভাবে নীল/সবুজ/হলুদ/বেগুনি, যাতে ক্যাপচারে গুটি হিসেবে
- *   ভুল শনাক্ত না হয়।
+ * - সব তথ্য CarromAnalysisStore-এর সর্বশেষ ফলাফল থেকে আসে (সবকিছু অটো শনাক্ত)।
+ * - ফলাফল বদলালে তবেই আবার আঁকা হয়, যাতে overlay নিজের ক্যাপচারে বারবার
+ *   নতুন ফ্রেম তৈরি না করে।
+ * - window অবশ্যই (0,0) তে পুরো স্ক্রিন মাপে বসাতে হবে।
  */
 
 package com.example.carromaimassistant
@@ -29,16 +30,13 @@ import kotlin.math.max
 
 class AimOverlayView(context: Context) : View(context) {
 
-    /** Calibration মোডে ফ্রেম ও শনাক্ত গুটি দেখানো হয়। */
-    var showFrame: Boolean = false
-        set(value) {
-            field = value
-            invalidate()
-        }
-
-    private var plan: ShotPlan = ShotPlan.EMPTY
+    private var board: Board? = null
+    private var striker: Pt? = null
     private var coins: List<CarromBoardAnalyzer.Piece> = emptyList()
+    private var plan: ShotPlan = ShotPlan.EMPTY
     private var statusText: String = ""
+    private var targetLabel: String = ""
+    private var lastKey: List<Any?>? = null
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -50,29 +48,48 @@ class AimOverlayView(context: Context) : View(context) {
     private val purple = Color.rgb(213, 0, 249)
     private val frameBlue = Color.rgb(64, 196, 255)
 
-    /** মূল থ্রেডে ডাকতে হবে: সর্বশেষ ফলাফল থেকে শট হিসাব করে আবার আঁকে। */
+    /** মূল থ্রেডে ডাকতে হবে: সর্বশেষ ফলাফল থেকে শট হিসাব করে দরকার হলে আবার আঁকে। */
     fun refresh() {
-        val board = AssistantState.board
-        val striker = AssistantState.striker
         val result = CarromAnalysisStore.getLatestResult()
         val error = CarromAnalysisStore.getLatestError()
 
-        if (board != null && striker != null && result != null) {
-            coins = result.coins
-            plan = ShotPlanner.plan(
-                board = board,
-                striker = striker,
-                coins = result.coins,
+        val newBoard = result?.board
+        val newStriker = result?.striker
+        val newCoins = result?.coins ?: emptyList()
+        val myColor = result?.myColor
+
+        val newPlan = if (newBoard != null && newStriker != null) {
+            ShotPlanner.plan(
+                board = newBoard,
+                striker = newStriker,
+                coins = newCoins,
                 filter = AssistantState.targetFilter,
+                myColor = myColor,
                 includeQueen = AssistantState.includeQueen,
                 includeBank = AssistantState.showBank
             )
-            statusText = error ?: result.message
         } else {
-            coins = emptyList()
-            plan = ShotPlan.EMPTY
-            statusText = error ?: "বিশ্লেষণের অপেক্ষায়…"
+            ShotPlan.EMPTY
         }
+
+        val newStatus = error ?: result?.message ?: "বিশ্লেষণের অপেক্ষায়…"
+        val newTarget = ShotPlanner
+            .effectiveFilter(AssistantState.targetFilter, myColor).label
+
+        val key = listOf(
+            newBoard, newStriker, newCoins, newPlan, newStatus, newTarget,
+            AssistantState.showAim, AssistantState.showAngle,
+            AssistantState.showBank, AssistantState.showDebug
+        )
+        if (key == lastKey) return
+        lastKey = key
+
+        board = newBoard
+        striker = newStriker
+        coins = newCoins
+        plan = newPlan
+        statusText = newStatus
+        targetLabel = newTarget
 
         invalidate()
     }
@@ -80,50 +97,49 @@ class AimOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        val board = AssistantState.board ?: return
-        if (!board.isValid()) return
+        val b = board ?: run {
+            drawInfo(canvas, null)
+            return
+        }
 
-        if (showFrame) drawFrame(canvas, board)
+        if (AssistantState.showDebug) drawDebug(canvas, b)
 
         if (AssistantState.showAim) {
             // বিকল্প শট হালকা, সেরা শট সবার ওপরে
             for (i in plan.direct.indices.reversed()) {
-                drawDirect(canvas, plan.direct[i], board, i == 0)
+                drawDirect(canvas, plan.direct[i], b, i == 0)
             }
         }
 
         if (AssistantState.showBank) {
-            plan.bestBank?.let { drawBank(canvas, it, board) }
+            plan.bestBank?.let { drawBank(canvas, it, b) }
         }
 
-        drawInfo(canvas, board)
+        drawInfo(canvas, b)
     }
 
-    private fun drawFrame(canvas: Canvas, board: Board) {
+    private fun drawDebug(canvas: Canvas, b: Board) {
         paint.pathEffect = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(2f)
         paint.color = frameBlue
 
-        canvas.drawRect(board.left, board.top, board.right, board.bottom, paint)
+        canvas.drawRect(b.left, b.top, b.right, b.bottom, paint)
 
-        // পকেট
-        for (p in CarromGeometry.pockets(board)) {
-            canvas.drawCircle(p.x, p.y, board.pocketRadius, paint)
+        for (p in CarromGeometry.pockets(b)) {
+            canvas.drawCircle(p.x, p.y, b.pocketRadius, paint)
         }
 
-        // মাঝের বৃত্ত ও কেন্দ্র-চিহ্ন (মিলানোর সুবিধার জন্য)
-        val c = board.center
-        paint.strokeWidth = dp(1f)
-        canvas.drawCircle(c.x, c.y, board.side * 0.13f, paint)
-        canvas.drawLine(c.x - dp(8f), c.y, c.x + dp(8f), c.y, paint)
-        canvas.drawLine(c.x, c.y - dp(8f), c.x, c.y + dp(8f), paint)
-
-        // শনাক্ত গুটি
         paint.strokeWidth = dp(1.5f)
         paint.color = yellow
         for (coin in coins) {
             canvas.drawCircle(coin.center.x, coin.center.y, coin.radius, paint)
+        }
+
+        val s = striker
+        if (s != null) {
+            paint.color = green
+            canvas.drawCircle(s.x, s.y, b.strikerRadius, paint)
         }
     }
 
@@ -207,34 +223,36 @@ class AimOverlayView(context: Context) : View(context) {
         canvas.drawLine(to.x, to.y, bx - nx * size * 0.5f, by - ny * size * 0.5f, paint)
     }
 
-    private fun drawInfo(canvas: Canvas, board: Board) {
+    private fun drawInfo(canvas: Canvas, b: Board?) {
         val lines = ArrayList<String>()
 
         val direct = plan.bestDirect
         val bank = plan.bestBank
 
-        if (AssistantState.showAngle) {
+        if (b != null && AssistantState.showAngle) {
             if (AssistantState.showAim && direct != null) {
                 lines.add(
-                    "Aim: ${fmt(direct.aimAngleDeg)}°   Cut: ${fmt(direct.cutAngleDeg)}°"
+                    "Aim: ${fmt(direct.aimAngleDeg)}°   Cut: ${fmt(direct.cutAngleDeg)}°" +
+                        "   Power ~${CarromGeometry.estimatePowerPercent(direct, b)}%"
                 )
             }
             if (AssistantState.showBank && bank != null) {
-                lines.add("Bank: ${fmt(bank.aimAngleDeg)}°   Cut: ${fmt(bank.cutAngleDeg)}°")
+                lines.add(
+                    "Bank: ${fmt(bank.aimAngleDeg)}°   Cut: ${fmt(bank.cutAngleDeg)}°" +
+                        "   Power ~${CarromGeometry.estimatePowerPercent(bank, b)}%"
+                )
             }
         }
 
-        val noShot = (!AssistantState.showAim || direct == null) &&
-            (!AssistantState.showBank || bank == null)
+        val hasShot = (AssistantState.showAim && direct != null) ||
+            (AssistantState.showBank && bank != null)
 
-        if (showFrame || noShot) {
-            lines.add(
-                if (noShot && !showFrame && coins.isNotEmpty()) {
-                    "পরিষ্কার শট পাওয়া যায়নি"
-                } else {
-                    statusText
-                }
-            )
+        if (AssistantState.showDebug) {
+            lines.add("$statusText  [$targetLabel]")
+        } else if (!hasShot && striker != null && b != null) {
+            lines.add("পরিষ্কার শট পাওয়া যায়নি")
+        } else if (!hasShot && b == null) {
+            lines.add(statusText)
         }
 
         if (lines.isEmpty()) return
@@ -250,7 +268,11 @@ class AimOverlayView(context: Context) : View(context) {
 
         val boxH = lineH * lines.size + dp(8f)
         val left = dp(12f)
-        val top = (board.top - dp(10f) - boxH).coerceAtLeast(dp(48f))
+        val top = if (b != null) {
+            (b.top - dp(10f) - boxH).coerceAtLeast(dp(48f))
+        } else {
+            dp(60f)
+        }
 
         boxPaint.style = Paint.Style.FILL
         boxPaint.color = Color.argb(110, 0, 0, 0)
