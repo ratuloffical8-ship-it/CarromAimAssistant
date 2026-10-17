@@ -6,7 +6,7 @@
  * কাজ:
  * - Overlay permission যাচাই
  * - Android 13+ এ নোটিফিকেশন permission চাওয়া
- * - Screen capture permission নেওয়া
+ * - Screen capture permission নেওয়া (বোর্ড/গুটি/striker এখন অটোমেটিক শনাক্ত হয়)
  * - ScreenCaptureService ও FloatingBubbleService চালু করা
  * - সব সার্ভিস বন্ধ করা
  * - ব্যবহারের ধাপ দেখানো
@@ -87,15 +87,14 @@ class MainActivity : Activity() {
 
         val help = TextView(this).apply {
             text = "ব্যবহারের ধাপ:\n" +
-                "১. Start চাপুন ও অনুমতি দিন, তারপর গেম খুলুন।\n" +
-                "২. CA বাবলে ট্যাপ করে Calibrate চালু করুন।\n" +
-                "৩. TL হ্যান্ডেল টেনে বোর্ডের বাম-ওপর কোণে, " +
-                "BR হ্যান্ডেল টেনে ডান-নিচ কোণে বসান " +
-                "(হলুদ বৃত্ত গুটির ওপর বসছে কিনা দেখুন)।\n" +
-                "৪. S হ্যান্ডেল গেমের স্ট্রাইকারের ওপর বসান।\n" +
-                "৫. Calibrate বন্ধ করুন; সেরা শটের লাইন ও কোণ দেখাবে।\n\n" +
-                "নোট: গুটি শনাক্তকরণ রঙ-ভিত্তিক ও আনুমানিক। " +
-                "প্রতিবার শটের আগে ফলাফল চোখে যাচাই করুন।"
+                "১. Start চাপুন ও অনুমতিগুলো দিন; অ্যাপ নিজে ব্যাকগ্রাউন্ডে যাবে।\n" +
+                "২. Carrom Pool-এর ম্যাচ খুলুন। বোর্ড, গুটি, striker ও আপনার রঙ " +
+                "(সাদা/কালো) নিজে শনাক্ত হবে; কিছু মেলাতে হবে না।\n" +
+                "৩. আপনার পালায় striker নিচের লাইনে থাকলে সেরা শটের লাইন, " +
+                "Aim angle, Cut angle ও আনুমানিক Power % দেখাবে।\n" +
+                "৪. CA বাবলে ট্যাপ করে Aim, Angle, Bank, Queen ও Target বদলান। " +
+                "ভুল শনাক্ত হলে \"Detection দেখাও\" চালু করে দেখুন।\n\n" +
+                "নোট: Power % শুধু আনুমানিক; spin হিসাব করা হয় না।"
             textSize = 14f
             setPadding(0, dp(24), 0, 0)
         }
@@ -206,7 +205,6 @@ class MainActivity : Activity() {
     ) {
         try {
             CarromAnalysisStore.clear()
-            AssistantState.ensureDefaults(this)
 
             val captureIntent = Intent(
                 this,
