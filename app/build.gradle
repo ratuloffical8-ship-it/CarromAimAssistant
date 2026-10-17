@@ -11,6 +11,34 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// অ্যাপ আইকন: res/drawable* বা res/mipmap*-এ নিচের নামের কোনো ছবি থাকলে
+// সেটাই অ্যাপের লোগো হবে; না থাকলে সিস্টেমের ডিফল্ট আইকন।
+def appIconRes = '@android:drawable/sym_def_app_icon'
+def iconNames = ['app_logo', 'app_icon', 'ic_launcher', 'logo',
+                 'bubble_icon', 'floating_icon', 'ic_bubble', 'bubble',
+                 'bubble_logo', 'ic_floating']
+def resRoot = file('src/main/res')
+if (resRoot.exists()) {
+    def found = false
+    iconNames.each { name ->
+        if (!found) {
+            resRoot.listFiles().each { dir ->
+                if (!found && dir.isDirectory() &&
+                        (dir.name.startsWith('drawable') || dir.name.startsWith('mipmap'))) {
+                    def hit = dir.listFiles().find { f ->
+                        f.name.startsWith(name + '.')
+                    }
+                    if (hit != null) {
+                        def type = dir.name.startsWith('mipmap') ? 'mipmap' : 'drawable'
+                        appIconRes = "@${type}/${name}".toString()
+                        found = true
+                    }
+                }
+            }
+        }
+    }
+}
+
 android {
     namespace 'com.example.carromaimassistant'
     compileSdk 35
@@ -19,8 +47,9 @@ android {
         applicationId 'com.example.carromaimassistant'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '0.2.0'
+        versionCode 3
+        versionName '0.3.0'
+        manifestPlaceholders = [appIcon: appIconRes]
     }
 
     buildTypes {
