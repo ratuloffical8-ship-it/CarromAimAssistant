@@ -408,7 +408,7 @@ class FloatingBubbleService : Service() {
             AssistantState.notifyChanged()
         }
 
-        addSwitch(content, "Detection দেখাও", AssistantState.showDebug) {
+        addSwitch(content, "Detection দেখাও (হলুদ বৃত্ত = শনাক্ত গুটি)", AssistantState.showDebug) {
             AssistantState.showDebug = it
             AssistantState.notifyChanged()
         }
