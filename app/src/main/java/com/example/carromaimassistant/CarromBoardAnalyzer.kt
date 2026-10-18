@@ -12,8 +12,9 @@
  *
  * নোট:
  * - আমাদের নিজের আঁকা পাতলা লাইন ক্যাপচারে ঢুকলে তা মুছে ফেলতে morphological closing ব্যবহার হয়।
- * - বোর্ড একবার পেলে ধরে রাখা হয় (২টি পকেট কালো থাকলেই বহাল); গুটি ও striker
- *   কয়েক ফ্রেম মনে রাখা হয়, তাই একটি খারাপ ফ্রেমে লাইন হারায় না।
+ * - বোর্ড একবার পেলে ধরে রাখা হয় (২টি পকেট কালো থাকলেই বহাল); striker aim করার সময়
+ *   ঢাকা পড়লে ধরে রাখা হয়। গুটি প্রতি ফ্রেমে নতুন করে ধরা হয় (ভুতুড়ে গুটি জমে না);
+ *   শুধু হঠাৎ অস্বাভাবিক ফ্রেম এলে আগের ফলাফল রাখা হয়।
  * - লাল রঙ শুধু আসল Queen (গাঢ় লাল); বোর্ডের কমলা সাজানো বৃত্ত গুটি ধরা হয় না।
  * - সব ফলাফল স্ক্রিন পিক্সেলে।
  */
@@ -78,9 +79,6 @@ class CarromBoardAnalyzer {
 
     private class GPiece(val x: Float, val y: Float, val type: PieceType)
 
-    /** একটি গুটির অবস্থান যা কয়েকটি ফ্রেম ধরে মনে রাখা হয়। */
-    private class Track(var x: Float, var y: Float, val type: PieceType, var miss: Int)
-
     companion object {
         private const val GRID_W = 360
 
@@ -99,7 +97,7 @@ class CarromBoardAnalyzer {
         private const val CLOSE_RADIUS = 3
         private const val BOARD_HOLD_MS = 1500L
         private const val STRIKER_HOLD_MS = 30000L
-        private const val MISS_LIMIT = 3
+        private const val MAX_COINS_ON_BOARD = 22
         private const val MAX_DEGRADED = 12
 
         private const val CHAMFER_A = 0.955f
@@ -129,7 +127,7 @@ class CarromBoardAnalyzer {
     private var lastPocketsAt = 0L
     private var lastMyColor: PieceType? = null
 
-    private val tracks = ArrayList<Track>()
+    private var stableCoins: List<GPiece> = emptyList()
     private var degradedStreak = 0
     private var strikerElsewhere = false
     private var heldStriker: FloatArray? = null
@@ -191,7 +189,7 @@ class CarromBoardAnalyzer {
 
         val sideG = pk.d / (1f - 2f * Board.POCKET_INSET_RATIO)
         val coinRg = COIN_MASK_RATIO * sideG
-        val stable = updateTracks(coinRg)
+        val stable = stabilizeCoins(coinRg)
         val sg = resolveStriker(now, coinRg)
 
         val coins = ArrayList<Piece>(stable.size)
@@ -228,7 +226,7 @@ class CarromBoardAnalyzer {
     // ---------------------------------------------------------------
 
     private fun resetTracking() {
-        tracks.clear()
+        stableCoins = emptyList()
         degradedStreak = 0
         heldStriker = null
     }
@@ -261,54 +259,39 @@ class CarromBoardAnalyzer {
     }
 
     /**
-     * নতুন শনাক্ত গুটিগুলোকে আগের গুটির সাথে মেলায়। কোনো ফ্রেমে অর্ধেকের বেশি গুটি
-     * হারালে (ব্যানার, ঝলকানি ইত্যাদি) সেটাকে ত্রুটিপূর্ণ ফ্রেম ধরে পুরোনো গুটি রাখে।
+     * প্রতিটি ফ্রেমের শনাক্ত গুটিই চূড়ান্ত (পুরোনো গুটি জমা থাকে না, তাই ভুতুড়ে গুটি হয় না)।
+     * শুধু একটি ফ্রেমে হঠাৎ অনেক গুটি হারালে (ব্যানার, ঝলকানি) বা অস্বাভাবিক বেশি পেলে
+     * সেই ফ্রেমকে ত্রুটিপূর্ণ ধরে আগের ফলাফল রাখা হয়।
      */
-    private fun updateTracks(coinRg: Float): List<GPiece> {
-        val degraded = tracks.size >= 6 &&
-            foundG.size * 2 < tracks.size &&
-            degradedStreak < MAX_DEGRADED
-        degradedStreak = if (degraded) degradedStreak + 1 else 0
-
-        val used = BooleanArray(foundG.size)
-        val matchDist = coinRg * 0.9f
-
-        for (t in tracks) {
-            var best = -1
-            var bestDist = matchDist
-
-            for (i in foundG.indices) {
-                if (used[i]) continue
-                val g = foundG[i]
-                if (g.type != t.type) continue
-                val dd = hypot(g.x - t.x, g.y - t.y)
-                if (dd < bestDist) {
-                    bestDist = dd
-                    best = i
+    private fun stabilizeCoins(coinRg: Float): List<GPiece> {
+        // একে অপরের খুব কাছের দুটি শনাক্তি আসলে একই গুটি
+        val cur = ArrayList<GPiece>(foundG.size)
+        val minDist = coinRg * 1.3f
+        for (g in foundG) {
+            var dup = false
+            for (c in cur) {
+                if (hypot(g.x - c.x, g.y - c.y) < minDist) {
+                    dup = true
+                    break
                 }
             }
-
-            if (best >= 0) {
-                used[best] = true
-                t.x = foundG[best].x
-                t.y = foundG[best].y
-                t.miss = 0
-            } else if (!degraded) {
-                t.miss++
-            }
+            if (!dup) cur.add(g)
         }
 
-        for (i in foundG.indices) {
-            if (!used[i]) {
-                tracks.add(Track(foundG[i].x, foundG[i].y, foundG[i].type, 0))
-            }
+        val prev = stableCoins
+        val collapsed = prev.size >= 8 &&
+            prev.size - cur.size >= 4 &&
+            cur.size * 10 < prev.size * 6
+        val tooMany = cur.size > MAX_COINS_ON_BOARD
+
+        if ((collapsed || tooMany) && prev.isNotEmpty() && degradedStreak < MAX_DEGRADED) {
+            degradedStreak++
+            return prev
         }
 
-        tracks.removeAll { it.miss >= MISS_LIMIT }
-
-        val out = ArrayList<GPiece>(tracks.size)
-        for (t in tracks) out.add(GPiece(t.x, t.y, t.type))
-        return out
+        degradedStreak = 0
+        stableCoins = cur
+        return cur
     }
 
     /**
@@ -322,11 +305,9 @@ class CarromBoardAnalyzer {
             heldStrikerAt = now
 
             val snap = ArrayList<Float>()
-            for (t in tracks) {
-                if (t.miss == 0) {
-                    snap.add(t.x)
-                    snap.add(t.y)
-                }
+            for (g in stableCoins) {
+                snap.add(g.x)
+                snap.add(g.y)
             }
             strikerSnapshot = snap.toFloatArray()
             return seen
@@ -348,13 +329,11 @@ class CarromBoardAnalyzer {
         var moved = 0
         val limit = coinRg * 1.2f
 
-        for (t in tracks) {
-            if (t.miss != 0) continue
-
+        for (g in stableCoins) {
             var matched = false
             var i = 0
             while (i + 1 < strikerSnapshot.size) {
-                if (hypot(t.x - strikerSnapshot[i], t.y - strikerSnapshot[i + 1]) < limit) {
+                if (hypot(g.x - strikerSnapshot[i], g.y - strikerSnapshot[i + 1]) < limit) {
                     matched = true
                     break
                 }
