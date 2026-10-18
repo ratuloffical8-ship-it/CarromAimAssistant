@@ -192,23 +192,27 @@ class AimOverlayView(context: Context) : View(context) {
         paint.strokeCap = Paint.Cap.ROUND
         paint.color = orange
 
-        // striker বসানোর জায়গা
+        // striker বসানোর জায়গা ("S")
         canvas.drawCircle(shot.striker.x, shot.striker.y, board.strikerRadius, paint)
-        canvas.drawLine(
-            shot.striker.x - dp(6f), shot.striker.y,
-            shot.striker.x + dp(6f), shot.striker.y, paint
-        )
-        canvas.drawLine(
-            shot.striker.x, shot.striker.y - dp(6f),
-            shot.striker.x, shot.striker.y + dp(6f), paint
+
+        textPaint.style = Paint.Style.FILL
+        textPaint.color = orange
+        textPaint.textSize = dp(16f)
+        textPaint.textAlign = Paint.Align.CENTER
+        canvas.drawText(
+            "S", shot.striker.x,
+            shot.striker.y - board.strikerRadius - dp(4f), textPaint
         )
 
-        // সেখান থেকে ghost ball পর্যন্ত
+        // সেখান থেকে গুটির দিকে মারার লাইন; শেষের ছেঁড়া বৃত্ত = ধাক্কার মুহূর্তে striker
         canvas.drawLine(
             shot.striker.x, shot.striker.y,
             shot.ghost.x, shot.ghost.y, paint
         )
-        canvas.drawCircle(shot.ghost.x, shot.ghost.y, board.strikerRadius, paint)
+        drawArrowHead(canvas, shot.striker, shot.ghost, dp(10f))
+        drawGhost(canvas, shot.ghost, board, orange)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(3f)
 
         // গুটি থেকে পকেট
         val end = rimPoint(shot.target, shot.pocket, board)
@@ -237,7 +241,11 @@ class AimOverlayView(context: Context) : View(context) {
             shot.striker.x, shot.striker.y,
             shot.ghost.x, shot.ghost.y, paint
         )
-        canvas.drawCircle(shot.ghost.x, shot.ghost.y, board.strikerRadius, paint)
+        drawArrowHead(canvas, shot.striker, shot.ghost, dp(10f))
+        drawGhost(canvas, shot.ghost, board, cyan)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = width
+        paint.color = withAlpha(cyan, alpha)
 
         // গুটির পথ (পকেটের দিকে)
         val end = rimPoint(shot.target, shot.pocket, board)
@@ -245,12 +253,23 @@ class AimOverlayView(context: Context) : View(context) {
         canvas.drawLine(shot.target.x, shot.target.y, end.x, end.y, paint)
         drawArrowHead(canvas, shot.target, end, dp(12f))
 
-        // টার্গেট গুটির বৃত্ত
+        // গুটির যে বিন্দুতে মারতে হবে
+        val u = (shot.pocket - shot.target).normalized()
+        val contact = shot.target - u * board.coinRadius
+        paint.style = Paint.Style.FILL
         paint.color = withAlpha(yellow, alpha)
-        canvas.drawCircle(
-            shot.target.x, shot.target.y,
-            board.coinRadius * 1.4f, paint
-        )
+        canvas.drawCircle(contact.x, contact.y, dp(5f), paint)
+        paint.style = Paint.Style.STROKE
+    }
+
+    /** ধাক্কার মুহূর্তে striker কোথায় থাকবে: হালকা ছেঁড়া বৃত্ত (লক্ষ্য নয়)। */
+    private fun drawGhost(canvas: Canvas, g: Pt, board: Board, color: Int) {
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(1.5f)
+        paint.color = withAlpha(color, 150)
+        paint.pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
+        canvas.drawCircle(g.x, g.y, board.strikerRadius, paint)
+        paint.pathEffect = null
     }
 
     private fun drawBank(canvas: Canvas, shot: Shot, board: Board) {
@@ -303,7 +322,7 @@ class AimOverlayView(context: Context) : View(context) {
         if (b != null && AssistantState.showAngle) {
             if (AssistantState.showAim && rec != null) {
                 lines.add(
-                    "কমলা জায়গায় striker বসান → Aim: ${fmt(rec.aimAngleDeg)}°" +
+                    "কমলা S জায়গায় striker বসান → Aim: ${fmt(rec.aimAngleDeg)}°" +
                         "   Cut: ${fmt(rec.cutAngleDeg)}°" +
                         "   Power ~${CarromGeometry.estimatePowerPercent(rec, b)}%"
                 )
